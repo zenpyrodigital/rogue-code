@@ -4,10 +4,10 @@ import { dirname, join } from 'node:path';
 import type { State } from './types.js';
 
 /** Write to a new file, then rename. A symlink planted at `path` is replaced, never followed. */
-export function writeAtomic(path: string, data: string | Buffer): void {
+export function writeAtomic(path: string, data: string | Buffer, mode = 0o666): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = join(dirname(path), `.rogue-${randomUUID()}.tmp`);
-  writeFileSync(tmp, data, { flag: 'wx' });
+  writeFileSync(tmp, data, { flag: 'wx', mode });
   renameSync(tmp, path);
 }
 

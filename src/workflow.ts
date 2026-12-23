@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { z } from 'zod';
 import { Borrower } from './borrow.js';
 import { writeCredits } from './credits.js';
-import { BudgetError, type BuildTools, type CallContext, type Engine } from './engine.js';
+import { BudgetError, checkDeclined, RefusalError, type BuildTools, type CallContext, type Engine } from './engine.js';
 import { Gate, Stopped, type UI } from './gate.js';
 import { Git } from './git.js';
 import type { Source } from './github.js';
@@ -14,6 +14,8 @@ import { applyFit, readmeExcerpt, scout, vet } from './vet.js';
 
 export interface Deps { ui: UI; engine: Engine; src: Source; sandbox: Sandbox; store: Store; signal: AbortSignal;
   library?: Library;
+  /** Called between steps and tasks, when everything is saved. May throw `Stopped`. */
+  between?(): void;
   /** Tells the front end how to interrupt the model call that is running, if one is. */
   interruptible?(stop: (() => void) | undefined): void;
 }
@@ -64,6 +66,7 @@ export class Workflow {
     this.save();
     for (;;) {
       if (this.d.signal.aborted) throw new Stopped();
+      this.d.between?.();
       if (this.state.step === 'done') {
         if (await this.more()) continue;
         return;
@@ -116,6 +119,13 @@ export class Workflow {
           const r = await this.d.ui.pick('Interrupted', [{ value: 'go', label: 'Carry on' }, { value: 'stop', label: 'Stop here' }], 'or type what to do differently');
           if ('value' in r && r.value === 'stop') throw new Stopped();
           if ('text' in r) this.pending.push(r.text);
+          continue;
+        }
+        if (e instanceof RefusalError) {
+          this.d.ui.log('warn', e.message);
+          const r = await this.d.ui.pick('The model declined. What now?', [{ value: 'stop', label: 'Stop here' }], 'or type what to change about the task');
+          if ('value' in r) throw new Stopped();
+          this.pending.push(r.text);
           continue;
         }
         const budget = e instanceof BudgetError;
@@ -312,7 +322,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     await this.git.init();
     const { tasks } = this.state.blueprint!;
     if (this.state.taskBase) await this.recover();
-    for (let i = 0; i < tasks.length; i++) if (this.state.tasks[i]!.status === 'todo') await this.task(i);
+    for (let i = 0; i < tasks.length; i++) if (this.state.tasks[i]!.status === 'todo') { this.d.between?.(); await this.task(i); }
     this.next('ship');
   }
 
@@ -334,9 +344,11 @@ Leave out fork or compose only if no project fits. Name only repos from the list
 
   private make(label: string, prompt: string, session?: string): Promise<{ session: string; summary: string }> {
     let full = prompt;
-    return this.call(label, (ctx) => {
+    return this.call(label, async (ctx) => {
       full += said(this.notes());
-      return this.d.engine.build({ root: this.d.store.root, prompt: full, session, tools: this.tools(), gate: this.gate, notes: this.notes }, ctx);
+      const r = await this.d.engine.build({ root: this.d.store.root, prompt: full, session, tools: this.tools(), gate: this.gate, notes: this.notes }, ctx);
+      checkDeclined(r.summary);
+      return r;
     });
   }
 

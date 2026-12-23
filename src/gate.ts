@@ -44,6 +44,9 @@ export interface Request {
 export interface FileChange { path: string; before: string; after: string }
 export type Verdict = { ok: true; command?: string; text?: string } | { ok: false; message: string };
 
+/** The part of the gate that a model's work goes through. */
+export type Checker = { check(r: Request): Promise<Verdict> };
+
 /** The one place where the three modes decide whether an action may run. */
 export class Gate {
   private always = new Set<string>();

@@ -9,6 +9,7 @@ import { Controller } from '../src/controller.js';
 import { DemoEngine } from '../src/demo.js';
 import type { Engine } from '../src/engine.js';
 import { Library, repoName } from '../src/library.js';
+import { Store } from '../src/store.js';
 import { Shell } from '../src/shell.js';
 import { FakeSource, GPL, MIT, tmp } from './helpers.js';
 
@@ -65,7 +66,7 @@ test('commands: suggestions, the list, unknown ones, and leaving midway', async 
   t.stdin.write('/li'); await sees(/\/list\s+Show your list/); t.stdin.write('\r'); await sees(/list is empty/);
   await type('/add big/shortener'); await sees(/GPL-3.0, which needs your OK/);
   await type('/add nope'); await sees(/Give a GitHub project/);
-  await type('/update'); await sees(/Updated 1 of 1/);
+  await type('/refresh'); await sees(/Updated 1 of 1/);
   await type('/remove big/shortener'); await sees(/off your list/); assert.equal(new Library(home).all().length, 0);
   t.stdin.write('/budget 4\r'); await sees(/now \$4\.00/);
   await type('/wat'); await sees(/no \/wat here/);
@@ -93,4 +94,26 @@ test('Esc interrupts, and what is typed then goes to the retry', async () => {
   await type('for kids'); t.stdin.write('\x1b'); await sees(/Interrupted/);
   await type('in French'); await sees(/Who will use it/);
   assert.match(seen[1]!, /for kids|in French/); assert.match(seen.join(), /in French/); t.unmount();
+});
+test('/update: at once when idle, otherwise after the step; a failed one carries on', async () => {
+  const demo = new DemoEngine(); let release = () => {}; let held = false;
+  const engine: Engine = { build: async (j, x) => { if (!held) { held = true; await new Promise<void>((r) => { release = r; }); } return demo.build(j, x); },
+    structured: async (n, s, p, x) => (n === 'intent' ? s.parse({ action: 'build', name: 'Z', idea: 'z', query: '', reply: '' }) : demo.structured(n, s, p, x)) };
+  const { shell, sees, type, t, app } = open(engine); const did: string[] = [];
+  let u: object | null = null; (shell as any).o.findUpdate = async () => u;
+  let quit = false; shell.onQuit = () => { quit = true; };
+  void shell.run(); await sees(/What do you want/);
+  await type('/update'); await sees(/have the latest/); assert.equal(shell.restart, null);
+  u = { label: 'version 9.9.9', apply: async () => { did.push('failed'); throw new Error('no disk space'); } };
+  await shell.lookForUpdate(); await sees(/newer Rogue is out: version 9\.9\.9/);
+  await type('/update'); await sees(/no disk space/); assert.equal(quit, false); await sees(/What do you want to build/);
+  await type('z'); await sees(/Who will use it/); await type('me'); await sees(/sold or used/); await type('2'); await sees(/right goal/); await type(''); await sees(/Which stack/); await type('1');
+  for (let i = 0; i < 200 && !held; i++) await new Promise((r) => setTimeout(r, 20));
+  await type('/update'); await sees(/as soon as this step is finished/); await new Promise((r) => setTimeout(r, 200)); assert.deepEqual(did, ['failed'], 'waits for the work');
+  const state = () => new Store(app).load();
+  release(); await sees(/no disk space[\s\S]*no disk space/); assert.equal(state().tasks[0]!.status, 'done'); assert.doesNotMatch(t.frames.join(""), /left half done/);
+  await sees(/Short Links is ready/); assert.equal(quit, false, 'a failed update carries on by itself');
+  u = { label: 'version 9.9.9', apply: async () => { did.push('ok'); } };
+  await type('/update'); for (let i = 0; i < 150 && !quit; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(quit); assert.deepEqual(did, ['failed', 'failed', 'ok']); assert.deepEqual(shell.restart, ['resume', app]); t.unmount();
 });

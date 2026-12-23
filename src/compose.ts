@@ -33,12 +33,15 @@ export function press(d: Draft, ch: string, key: Partial<Key>): Draft | 'send' {
 export const pasted = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '');
 
 export const COMMANDS: { name: string; arg?: string; help: string; where: 'home' | 'project' | 'both' }[] = [
+  { name: 'setup', help: 'Choose your models and keys: single or evil mode', where: 'home' },
+  { name: 'models', help: 'Show which models are in use', where: 'both' },
   { name: 'resume', help: 'Go back to an earlier project', where: 'home' },
   { name: 'scout', arg: '<words>', help: 'Find and vet projects without building', where: 'home' },
   { name: 'list', help: 'Show your list of open source projects', where: 'both' },
   { name: 'add', arg: '<owner/name>', help: 'Vet a GitHub project and add it to your list', where: 'both' },
   { name: 'remove', arg: '<owner/name>', help: 'Take a project off your list', where: 'both' },
-  { name: 'update', help: 'Check your whole list again on GitHub', where: 'both' },
+  { name: 'refresh', help: 'Check your whole list again on GitHub', where: 'both' },
+  { name: 'update', help: 'Update Rogue and restart it', where: 'both' },
   { name: 'demo', help: 'Watch a scripted example (no API key)', where: 'home' },
   { name: 'stop', help: 'Save this project and go back to the start', where: 'project' },
   { name: 'status', help: 'Show the plan and progress', where: 'project' },

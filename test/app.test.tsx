@@ -1,3 +1,5 @@
+import { PassThrough, Writable } from 'node:stream';
+import { render as inkRender } from 'ink';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToString } from 'ink';
@@ -6,7 +8,7 @@ import { App } from '../src/app.js';
 import { Controller } from '../src/controller.js';
 import { LOGO } from '../src/logo-data.js';
 import { Banner, FRAMES, VERSION } from '../src/logo.js';
-import { wrappedRows } from '../src/resize.js';
+import { watchResize, wrappedRows } from '../src/resize.js';
 import { newState } from '../src/store.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 40));
@@ -49,4 +51,20 @@ test('rows added by wrapping are counted, ignoring colours', () => {
   assert.equal(wrappedRows('─'.repeat(100), 100), 0);
   assert.equal(wrappedRows('─'.repeat(100), 30), 3);
   assert.equal(wrappedRows('日本', 3), 1);
+});
+test('after a resize the window is cleared and everything is printed again, once', async () => {
+  let written = '';
+  const out = Object.assign(new Writable({ write(chunk, _, next) { written += chunk; next(); } }), { isTTY: true, columns: 100, rows: 40 }) as unknown as NodeJS.WriteStream;
+  const c = new Controller('approve'); c.log('info', 'an earlier message');
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const app = inkRender(<App c={c} onQuit={() => {}} color={false} onResized={watchResize(out)} />, { stdout: out, stdin: Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} }) as unknown as NodeJS.ReadStream, interactive: true, patchConsole: false });
+  await wait(100);
+  written = '';
+  for (const columns of [90, 80, 70]) { out.columns = columns; out.emit('resize'); await wait(20); }
+  assert.ok(!written.includes('\x1b[2J'), 'not while it is still changing');
+  for (let i = 0; i < 100 && !written.includes('an earlier message'); i++) await wait(20);
+  await wait(100);
+  assert.equal(written.split('\x1b[2J').length - 1, 1);
+  assert.equal(written.split('\x1b[2J')[1]!.split('an earlier message').length - 1, 1);
+  app.unmount();
 });

@@ -1,4 +1,5 @@
-import { Box, Static, Text, useApp, useInput, usePaste } from 'ink';
+import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from 'ink';
+import type { OnResized } from './resize.js';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { COMMANDS, draft, insert, pasted, press, type Draft } from './compose.js';
 import { Banner, Laughing } from './logo.js';
@@ -66,7 +67,7 @@ function Composer({ c, color }: { c: Controller; color: string }) {
       return ch.endsWith('\r') && whole.v.trim() ? send(whole.v) : set(whole);
     }
     const cur = now.current;
-    if (key.escape) { if (cur.v) set(draft()); else if (!p) c.interrupt?.(); return; }
+    if (key.escape) { if (cur.v) set(draft()); else if (c.escape) c.escape(); else if (!p) c.interrupt?.(); return; }
     if (key.tab) { if (!key.shift && chosen) set(draft(`/${chosen.name} `)); return; }
     if (key.upArrow || key.downArrow) {
       const step = key.upArrow ? -1 : 1;
@@ -112,10 +113,14 @@ function Rail({ s }: { s: State }) {
 
 const BANNER: LogLine = { id: -1, kind: 'doc', text: '' };
 
-export function App({ c, onQuit, columns = 80, color = true }: { c: Controller; onQuit(): void; columns?: number; color?: boolean }) {
+export function App({ c, onQuit, onResized, columns = 80, color = true }: { c: Controller; onQuit(): void; onResized?: OnResized; columns?: number; color?: boolean }) {
   const [, redraw] = useReducer((x: number) => x + 1, 0);
   useEffect(() => c.subscribe(redraw), [c]);
+  // A new key makes Static print everything again, which it otherwise does only once per line.
+  const [drawn, again] = useReducer((x: number) => x + 1, 0);
+  useEffect(() => onResized?.(again), [onResized]);
   const { suspendTerminal } = useApp();
+  const size = useWindowSize();
   useEffect(() => { c.suspend = (fn) => suspendTerminal(fn); }, [c, suspendTerminal]);
   useInput((ch, key) => {
     if (key.tab && key.shift) c.cycleMode();
@@ -125,12 +130,12 @@ export function App({ c, onQuit, columns = 80, color = true }: { c: Controller; 
   const p = c.prompts[0];
   return (
     <>
-      <Static items={[BANNER, ...c.lines]}>{(l) => (l === BANNER ? <Banner key={l.id} columns={columns} color={color} /> : <Line key={l.id} l={l} />)}</Static>
+      <Static key={drawn} items={[BANNER, ...c.lines]}>{(l) => (l === BANNER ? <Banner key={l.id} columns={drawn ? size.columns : columns} color={color} /> : <Line key={l.id} l={l} />)}</Static>
       <Box flexDirection="column" marginTop={1}>
         {!p && c.working ? <Laughing key={c.working} label={c.working} color={color} /> : null}
         <Composer c={c} color={MODE_COLOR[mode]} />
         {c.state ? <Rail s={c.state} /> : null}
-        <Text><Text color={MODE_COLOR[mode]} bold>{mode.toUpperCase()}</Text><Text dimColor> {MODE_HINT[mode]} | Shift+Tab to switch | / for commands{c.state ? ` | $${c.state.spentUsd.toFixed(2)} of $${c.state.budgetUsd.toFixed(2)}` : ''} | Ctrl+C to quit</Text></Text>
+        <Text><Text color={MODE_COLOR[mode]} bold>{mode.toUpperCase()}</Text><Text dimColor> {MODE_HINT[mode]} | Shift+Tab to switch | / for commands{c.state ? ` | $${c.state.spentUsd.toFixed(2)} of $${c.state.budgetUsd.toFixed(2)}` : ''} | Ctrl+C to quit{c.brain ? ` | ${c.brain}` : ''}</Text></Text>
       </Box>
     </>
   );

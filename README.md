@@ -2,13 +2,53 @@
 
 A terminal app that builds new apps from open source projects. It looks for code to reuse first, checks that you are allowed to use it, and credits every piece.
 
+![Rogue Code opening screen: a devil logo and a text box asking what you want to build](assets/screen-home.svg)
+
+## Install
+
 ```sh
-npm install && npm run build && npm link
-rogue            # opens the text box: type what you want to build
-rogue doctor     # checks Node, API key, Docker, GitHub
+git clone https://github.com/zenpyrodigital/rogue-code.git ~/.rogue-code && cd ~/.rogue-code && npm ci && npm run build && npm link
 ```
 
-Needs Node 22+ and Docker (for the build step). Rogue asks for an Anthropic API key and keeps it until you quit; set `ANTHROPIC_API_KEY` to skip that. Signing in with `gh` raises GitHub's search limits.
+Then, in the folder where your new app should go:
+
+```sh
+rogue
+```
+
+You need Git, [Node 22+](https://nodejs.org) and [Docker](https://www.docker.com/get-started/) (for the build step). `rogue doctor` checks that everything is there. Signing in with `gh` raises GitHub's search limits.
+
+This repository is private for now, so your GitHub account needs access to it. To remove Rogue, run `npm unlink -g rogue-code` and delete `~/.rogue-code`. Your settings and saved keys are in `~/.rogue`.
+
+## What it looks like
+
+These are drawn with Rogue's own interface. The projects and answers in them are made up.
+
+**Say what you want.** Rogue asks about your idea, finds and vets projects, then offers stacks to choose from.
+
+![Rogue asks about a barber shop booking app, vets projects and offers three stacks](assets/screen-stacks.svg)
+
+**Pick your models.** Use a provider, a local model or your own endpoint.
+
+![The setup wizard in evil mode, listing local models, providers and custom endpoints](assets/screen-setup.svg)
+
+**Approve each change,** or let it run in auto mode. Here evil mode has given the job to a regular model.
+
+![Evil mode: a regular model builds the booking page and Rogue asks before writing a file](assets/screen-evil.svg)
+
+## Choosing models
+
+`/setup` (or `rogue setup`) picks the models and their keys:
+
+- **Providers:** Anthropic, OpenAI, Google Gemini, OpenRouter, Mistral, Groq, DeepSeek, xAI, Together AI
+- **Local:** Ollama, LM Studio
+- **Custom endpoint:** any address that speaks OpenAI's chat completions format
+
+**Single mode:** one model does everything.
+
+**Evil mode:** an uncensored model leads. It plans, hands out jobs and reviews the results, while one or more regular models do everything they can in background processes. Their progress shows in the same window. Workers always see your request word for word. If one declines a job, or part of it, Rogue says so and the lead writes that part itself; it is told never to reword a declined job to get a worker to do it. Docker, license checks and approvals are the same in both modes, and so are each provider's own rules.
+
+Rogue asks whether to save each key. Saved keys are in `~/.rogue/keys.json`, which only your account can read; the file is not encrypted. Keys in the usual environment variables, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, work too. Only Anthropic and OpenRouter report what a call costs. For other paid providers the spend shown is a high estimate, so the limit stops early rather than late. Small local models may be too weak to plan or build a whole app.
 
 ## Using it
 
@@ -16,9 +56,13 @@ Say what you want in your own words. Rogue asks questions about your idea, and y
 
 `/help` lists the commands. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
 
+## Updating
+
+Rogue looks for a newer version when it starts and tells you if there is one. `/update` lets the current step finish, installs it, restarts, and carries on in the project you were in. A git copy updates from its own branch, and goes back if the new version does not build. A copy installed with npm updates from npm, once the package is published (`"private": true` in `package.json` keeps this off until then). Set `ROGUE_NO_UPDATE_CHECK=1` to skip the check at start.
+
 ## Your list of projects
 
-Rogue searches GitHub live for every app, so there is no built-in catalogue. You can also keep your own list, which it considers alongside the search: `/list`, `/add owner/name`, `/remove owner/name`, and `/update` to check them all again. Projects you build from are added for you. The list is a plain file, `~/.rogue/library.json`. Being on it skips no checks.
+Rogue searches GitHub live for every app, so there is no built-in catalogue. You can also keep your own list, which it considers alongside the search: `/list`, `/add owner/name`, `/remove owner/name`, and `/refresh` to check them all again. Projects you build from are added for you. The list is a plain file, `~/.rogue/library.json`. Being on it skips no checks.
 
 ## Steps
 
@@ -42,4 +86,4 @@ Each step saves its result in `.rogue/`, so `rogue resume` carries on after you 
 
 ## Code
 
-`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `borrow.ts`, `license.ts`, `packages.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list.
+`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `borrow.ts`, `license.ts`, `packages.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list. `providers.ts` and `setup.ts` are models and keys, `chat.ts` and `tools.ts` run every model other than Claude, `evil.ts` and `worker.ts` are evil mode, and `update.ts` is `/update`. `scripts/make-screens.tsx` draws the pictures above.

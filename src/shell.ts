@@ -4,14 +4,20 @@ import { basename, join, resolve } from 'node:path';
 import { COMMANDS } from './compose.js';
 import type { Controller } from './controller.js';
 import { DemoEngine } from './demo.js';
+import { ChatEngine } from './chat.js';
 import { ClaudeEngine, type Auth, type Engine } from './engine.js';
+import { EvilEngine } from './evil.js';
 import { Stopped } from './gate.js';
 import type { Source } from './github.js';
+import { AuthError } from './http.js';
 import { Library, repoName } from './library.js';
+import { isLocal, provider, Settings, type Config, type ModelRef } from './providers.js';
+import { describe, Setup } from './setup.js';
 import { Docker, type Sandbox } from './sandbox.js';
 import { newState, slug, Store, writeAtomic } from './store.js';
 import { Intent, MODES, type Mode, type State } from './types.js';
 import { scout, vet } from './vet.js';
+import { findUpdate, type Update } from './update.js';
 import { show, Workflow } from './workflow.js';
 
 export interface ShellOptions {
@@ -23,6 +29,8 @@ export interface ShellOptions {
   engine?: Engine;
   sandbox?(root: string, state: State): Sandbox;
   home?: string;
+  /** Looks for a newer Rogue. Left out in tests, so nothing goes online. */
+  findUpdate?: typeof findUpdate;
 }
 
 const KEYS = `Enter sends, Shift+Enter (or \\ then Enter) starts a new line
@@ -33,35 +41,65 @@ You can type at any time. While Rogue works, it picks up your message at the nex
 
 /** Everything around a project: the opening box, commands, the API key and moving between projects. */
 export class Shell {
-  private key = process.env.ANTHROPIC_API_KEY || null;
   private stop: AbortController | null = null;
   private quitting = false;
   private talk: string[] = [];
-  private engine: Engine;
+  private engine: Engine | null;
+  private config: Config | null = null;
+  private settings: Settings;
   readonly library: Library;
 
   constructor(private ui: Controller, private o: ShellOptions) {
-    const auth: Auth = {
-      key: async () => (this.key ??= await this.askKey()),
-      reject: () => { this.key = null; },
-    };
+    this.settings = new Settings(o.home);
     this.library = new Library(o.home);
-    this.engine = o.engine ?? new ClaudeEngine(auth, o.model);
+    this.engine = o.engine ?? null;
     ui.onCommand = (name, arg) => this.command(name, arg);
   }
 
-  private async askKey(): Promise<string> {
-    for (;;) {
-      const key = (await this.ui.secret('Rogue needs an Anthropic API key to think', 'Create one at https://platform.claude.com (usage is billed to that account).\nIt is only kept until you quit. To skip this next time, set ANTHROPIC_API_KEY.')).replace(/\s/g, '');
-      if (key.startsWith('sk-ant-')) return key;
-      this.ui.log('warn', 'That does not look like an Anthropic API key. They start with sk-ant-');
-    }
+  // ---- Models and keys ----
+
+  private auth = (r: ModelRef): Auth => {
+    let last: string | null = null;
+    return {
+      key: async () => {
+        last = this.settings.key(r);
+        if (last || isLocal(r) || r.provider === 'custom') return last;
+        const p = provider(r.provider);
+        last = (await this.ui.secret(`Rogue needs an API key for ${p?.name ?? r.provider}`, `${p?.keys ? `Create one at ${p.keys}\n` : ''}It is kept until you quit. /setup can save one for next time.`)).replace(/\s/g, '');
+        this.settings.setKey(r, last, false);
+        return last;
+      },
+      reject: () => { if (last) this.settings.refuse(last); },
+    };
+  };
+
+  private use(c: Config): Engine {
+    const one = (r: ModelRef): Engine => (r.provider === 'anthropic' ? new ClaudeEngine(this.auth(r), r.model) : new ChatEngine(r, this.auth(r)));
+    const main = this.o.model ? { ...c.main, model: this.o.model } : c.main;
+    this.config = { ...c, main };
+    this.ui.brain = c.mode === 'evil' ? `evil: ${main.model} > ${c.workers.map((w) => w.model).join(', ')}` : main.model;
+    return c.mode === 'evil' ? new EvilEngine(one(main), this.config, this.auth) : one(main);
+  }
+
+  /** The engine from the last setup. Without one, a Claude key in the environment will do; else run setup now. */
+  private async ready(): Promise<Engine> {
+    if (this.engine) return this.engine;
+    const claude: ModelRef = { provider: 'anthropic', baseUrl: provider('anthropic')!.baseUrl, model: 'claude-opus-5-6' };
+    const saved = this.settings.config() ?? (this.settings.key(claude) ? { mode: 'single', main: claude, workers: [] } satisfies Config : null);
+    return saved ? (this.engine = this.use(saved)) : this.setup();
+  }
+
+  private async setup(): Promise<Engine> {
+    this.ui.escape = () => this.ui.reset();
+    try { return (this.engine = this.use(await new Setup(this.ui, this.settings).run())); }
+    finally { this.ui.escape = undefined; this.ui.busy(null); }
   }
 
   // ---- The opening box ----
 
   async run(first?: string): Promise<void> {
     if (first === undefined) this.ui.log('info', `Tell Rogue what you want to build. It asks what it needs to know, then finds open source projects to build it from.${this.recent().length ? ' /resume goes back to an earlier project.' : ''}`);
+    if (!this.o.engine) { try { const c = this.settings.config(); if (c) this.engine = this.use(c); else if (first === undefined && !process.env.ANTHROPIC_API_KEY) this.ui.log('info', 'New here? /setup picks your model and key: a provider, your own endpoint or a local model.'); } catch (e) { this.ui.log('error', (e as Error).message); } }
     let next = first;
     while (!this.quitting) {
       try {
@@ -71,11 +109,13 @@ export class Shell {
       } catch (e) {
         if (!(e instanceof Stopped)) this.ui.log('error', (e as Error).message);
       } finally { this.ui.busy(null); }
+      if (this.waiting && !this.quitting) next = await this.install(this.waiting);
     }
   }
 
   private async handle(text: string): Promise<void> {
-    const cmd = /^\/(resume|scout|demo)(?:\s+([\s\S]*))?$/.exec(text);
+    const cmd = /^\/(resume|scout|demo|setup)(?:\s+([\s\S]*))?$/.exec(text);
+    if (cmd?.[1] === 'setup') { await this.setup(); return; }
     if (cmd?.[1] === 'demo') return this.demo();
     if (cmd?.[1] === 'scout') return this.scout(cmd[2] ?? '');
     if (cmd?.[1] === 'resume') return this.resume(cmd[2]);
@@ -88,12 +128,12 @@ export class Shell {
     let spent = 0;
     const stop = this.stop = new AbortController();
     this.ui.interrupt = () => stop.abort();
-    // Asked for up front, so the wait for a key is not shown as thinking.
-    if (!this.o.engine) this.key ??= await this.askKey();
+    const engine = await this.ready();
+    this.ui.interrupt = () => stop.abort(); // setup may have cleared it
     this.ui.busy('Thinking');
     let r;
     try {
-      r = await this.engine.structured('intent', Intent, `The user is at Rogue Code's opening screen. Decide what they want:
+      r = await engine.structured('intent', Intent, `The user is at Rogue Code's opening screen. Decide what they want:
 - build: they say what app, tool or system they want, even in a few words. Questions about it come later, so do not ask any now.
 - scout: they only want to find or compare open source projects.
 - reply: anything else, such as a greeting or a question about Rogue. Answer briefly and invite them to describe an app.
@@ -104,7 +144,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     } catch (e) {
       if (stop.signal.aborted) throw new Stopped();
       // The key was refused. Ask for another and carry on with the same message.
-      if (!this.o.engine && !this.key) { this.ui.log('error', (e as Error).message); return this.think(text); }
+      if (!this.o.engine && e instanceof AuthError) { this.ui.log('error', (e as Error).message); return this.think(text); }
       throw e;
     } finally { this.ui.busy(null); this.ui.interrupt = undefined; this.stop = null; }
 
@@ -118,7 +158,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     const store = new Store(this.folder(r.name || text));
     store.create(state);
     this.talk = [];
-    await this.project(store, state, this.engine);
+    await this.project(store, state, engine);
   }
 
   private folder(name: string): string {
@@ -136,6 +176,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     if (!engine.scripted) this.remember(real.root);
     const stop = this.stop = new AbortController();
     this.live = state;
+    this.root = real.root;
     this.ui.setMode(state.mode);
     this.ui.onMode = (m) => { state.mode = m; real.save(state); };
     this.ui.log('info', `Project folder: ${real.root}`);
@@ -143,6 +184,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       await new Workflow({
         ui: this.ui, engine, store: real, signal: stop.signal, src: await this.o.source(), library: this.library,
         sandbox: this.o.sandbox?.(real.root, state) ?? new Docker(real.root, () => state.blueprint?.image ?? 'node:22-bookworm'),
+        between: this.between,
         interruptible: (fn) => { this.ui.interrupt = fn; },
       }, state).run();
       if (engine.scripted) this.ui.log('info', 'That was a scripted demo. Now type what you want to build.');
@@ -152,6 +194,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     } finally {
       this.stop = null;
       this.live = null;
+      this.root = null;
       this.ui.onMode = undefined;
       this.ui.reset();
     }
@@ -177,7 +220,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     }
     const store = new Store(root);
     const state = store.load();
-    await this.project(store, state, state.idea.startsWith('demo: ') ? new DemoEngine() : this.engine);
+    await this.project(store, state, state.idea.startsWith('demo: ') ? new DemoEngine() : await this.ready());
   }
 
   private get list(): string { return join(this.o.home ?? join(homedir(), '.rogue'), 'projects.json'); }
@@ -209,7 +252,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     const log = (s: string): void => this.ui.log('warn', s);
     try {
       if (name === 'list') return this.library.all().length ? this.ui.log('doc', `${this.library.show()}\nFile: ${this.library.file}`) : this.ui.log('info', 'Your list is empty. /add owner/name puts a project on it, and projects you build from are added for you.');
-      if (name === 'update') {
+      if (name === 'refresh') {
         const all = this.library.all().map((s) => s.repo);
         if (all.length === 0) return this.ui.log('info', 'Your list is empty.');
         this.ui.log('info', `Checking ${all.length} project${all.length === 1 ? '' : 's'} on GitHub`);
@@ -251,9 +294,13 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
         if (!state) return false;
         ui.log('doc', state.blueprint ? show.blueprint(state.blueprint) + `\n${state.tasks.filter((t) => t.status === 'done').length} of ${state.tasks.length} tasks done` : state.brief ? show.brief(state.brief) : state.idea);
         return true;
-      case 'list': case 'add': case 'remove': case 'update': void this.edit(name, arg); return true;
+      case 'list': case 'add': case 'remove': case 'refresh': void this.edit(name, arg); return true;
+      case 'update': void this.update(); return true;
       case 'stop': if (!state) return false; this.leave(); return true;
-      case 'resume': case 'scout': case 'demo': {
+      case 'models':
+        ui.log('info', this.config ? describe(this.config) : 'No model is set up yet. /setup picks one.');
+        return true;
+      case 'resume': case 'scout': case 'demo': case 'setup': {
         const p = ui.prompts[0];
         if (state || !p || p.title !== null) { ui.log('info', state ? 'Leave this project first with /stop' : 'One moment, Rogue is still busy'); return true; }
         p.done({ text: `/${name}${arg ? ` ${arg}` : ''}` });
@@ -263,6 +310,59 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     }
   }
 
+  // ---- Updating Rogue ----
+
+  /** Set when Rogue should start again after closing: the arguments to start it with. */
+  restart: string[] | null = null;
+  private updating = false;
+
+  /** At start: say so if there is a newer Rogue. Being offline or unable to update is no reason to complain. */
+  async lookForUpdate(): Promise<void> {
+    let u: Update | null | undefined;
+    try { u = await this.o.findUpdate?.(); } catch { return; }
+    if (u && !this.updating) this.ui.log('info', `A newer Rogue is out: ${u.label}. /update installs it and restarts.`);
+  }
+
+  /** Found and wanted, but not installed yet. */
+  private waiting: Update | null = null;
+
+  private async update(): Promise<void> {
+    if (this.updating) return this.ui.log('info', this.waiting ? 'Rogue updates as soon as this step is finished' : 'Already updating');
+    this.updating = true;
+    try {
+      this.ui.log('info', 'Looking for a newer Rogue');
+      this.waiting = await this.o.findUpdate?.() ?? null;
+    } catch (e) { this.ui.log('error', (e as Error).message); }
+    if (!this.waiting) { this.updating = false; if (this.ui.lines.at(-1)?.kind !== 'error') this.ui.log('ok', 'You have the latest Rogue'); return; }
+    const p = this.ui.prompts[0];
+    const idle = !this.ui.working && p && (p.title === null || this.live?.step === 'done');
+    // Dropping the open question brings `run` round to `install`. While there is work, it gets there by itself.
+    if (idle) { this.reopen = this.root; this.leave(); } else this.ui.log('info', `Rogue updates to ${this.waiting.label} as soon as this step is finished, then carries on here`);
+  }
+
+  /** Runs between steps and tasks, when everything so far is saved. */
+  private between = (): void => { if (this.waiting) { this.reopen = this.root; throw new Stopped(); } };
+  private reopen: string | null = null;
+
+  /** Returns what to do next if Rogue is staying open. */
+  private async install(u: Update): Promise<string | undefined> {
+    const root = this.reopen;
+    this.waiting = this.reopen = null;
+    this.ui.busy('Updating Rogue');
+    try {
+      await u.apply((s) => this.ui.log('info', s));
+      this.ui.log('ok', `Updated to ${u.label}. Restarting`);
+      this.restart = root ? ['resume', root] : [];
+      await this.quit();
+      return undefined;
+    } catch (e) {
+      this.ui.log('error', (e as Error).message);
+      return root ? `/resume ${root}` : undefined;
+    } finally { this.updating = false; this.ui.busy(null); }
+  }
+
+  /** Folder of the open project. */
+  private root: string | null = null;
   private live: State | null = null;
   private leave(): void { this.stop?.abort(); this.ui.reset(); }
 

@@ -40,6 +40,10 @@ export class Controller implements UI {
   onCommand?: (name: string, arg: string) => boolean;
   /** Set while a model call can be interrupted. */
   interrupt?: () => void;
+  /** Set while a question can be backed out of with Esc. */
+  escape?: () => void;
+  /** The models in use, for the status line. */
+  brain = '';
   onMode?: (m: Mode) => void;
   /** Set by the app: hands the terminal to another program while `fn` runs. */
   suspend?: (fn: () => Promise<void>) => Promise<void>;
