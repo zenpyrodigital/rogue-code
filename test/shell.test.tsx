@@ -10,6 +10,7 @@ import { DemoEngine } from '../src/demo.js';
 import type { Engine } from '../src/engine.js';
 import { Library, repoName } from '../src/library.js';
 import { Settings } from '../src/providers.js';
+import { Stopped } from '../src/gate.js';
 import { Store } from '../src/store.js';
 import { Shell } from '../src/shell.js';
 import { FakeSource, GPL, MIT, tmp } from './helpers.js';
@@ -74,6 +75,30 @@ test('commands: suggestions, the list, unknown ones, and leaving midway', async 
   await type('/budget 3'); await sees(/now \$3\.00/);
   await type('/demo'); await sees(/Who will use it/); await type('/stop'); await sees(/Saved\./);
   await sees(/What do you want to build/); t.unmount();
+});
+test('Esc keeps you in the project and takes the next instruction', async () => {
+  const demo = new DemoEngine(); let hung = false;
+  const engine: Engine = {
+    structured: async (n, s, p, x) => {
+      if (n === 'intent') return s.parse({ action: 'build', name: 'Z', idea: 'z', query: '', reply: '' });
+      // Hang on the first real step, so Esc has something to interrupt.
+      if (!hung) { hung = true; await new Promise((_, no) => { x.signal.addEventListener('abort', () => no(new Stopped()), { once: true }); }); }
+      return demo.structured(n, s, p, x);
+    },
+    build: demo.build.bind(demo),
+  };
+  const { c, shell, sees, type, t } = open(engine);
+  void shell.run('z');
+  await sees(/Esc to interrupt/);
+  t.stdin.write('\x1b');
+  await sees(/Interrupted/);
+  c.prompts[0]!.done({ value: 'stop' });
+  // Still here: no /resume, and the box has a place for the next instruction.
+  await sees(/still in this project/);
+  await sees(/What next\?/);
+  await type('/stop');
+  await sees(/Saved|What do you want to build/);
+  t.unmount();
 });
 test('/model offers what was used before and switches to it', async () => {
   const { c, sees, type, t, home, shell } = open(new DemoEngine());

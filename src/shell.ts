@@ -251,11 +251,15 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
         sandbox: this.o.sandbox?.(real.root, state) ?? new Docker(real.root, () => state.blueprint?.image ?? 'node:22-bookworm'),
         between: this.between,
         disguise: () => !!this.config?.disguise,
-        interruptible: (fn) => { this.ui.interrupt = fn; },
+        interruptible: (fn) => { this.ui.interrupt = fn ? () => { this.esced = true; fn(); } : undefined; },
       }, state).run();
       if (engine.scripted) this.ui.log('info', 'That was a scripted demo. Now type what you want to build.');
     } catch (e) {
       if (!(e instanceof Stopped)) this.ui.log('error', (e as Error).message);
+      // Esc keeps you in the conversation: nothing is lost, and what you type next carries on here.
+      if (e instanceof Stopped && this.esced && state.step !== 'done' && !this.waiting) {
+        if (await this.carryOn(real, state, engine)) return this.project(real, state, engine);
+      }
       if (state.step !== 'done') this.ui.log('info', `Saved. /resume ${engine.scripted ? real.root : 'picks it up again'}`);
     } finally {
       this.stop = null;
@@ -263,6 +267,28 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       this.root = null;
       this.ui.onMode = undefined;
       this.ui.reset();
+    }
+  }
+
+  /** After an Esc: take the next instruction for the same project. False when the user wants out. */
+  private async carryOn(store: Store, state: State, engine: Engine): Promise<boolean> {
+    const { ui } = this;
+    this.esced = false;
+    ui.log('info', 'Stopped. Nothing is lost, and you are still in this project: say what to do next, or /stop to leave.');
+    for (;;) {
+      const text = (await ui.message('What next?')).trim();
+      if (!text) return false;
+      if (/^\/(stop|quit|exit)$/.test(text)) return false;
+      const cmd = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(text);
+      const name = cmd?.[1];
+      if (name === 'setup') { await this.setup(); continue; }
+      if (name === 'model' || name === 'providers') { await this.pickModel(); continue; }
+      if (name === 'mode' || name === 'budget' || name === 'quiet' || name === 'verbatim' || name === 'disguise') { this.command(name, (cmd?.[2] ?? '').trim()); continue; }
+      // Anything else is the next instruction, and goes where the steps read it.
+      state.idea += `\n(While it worked, the user said: ${text})`;
+      if (state.brief) state.brief.summary += ` The user also said: ${text}`;
+      store.save(state);
+      return true;
     }
   }
 
@@ -423,6 +449,8 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
 
   /** Set when Rogue should start again after closing: the arguments to start it with. */
   restart: string[] | null = null;
+  /** Set when the user pressed Esc, so the project stays open instead of closing. */
+  private esced = false;
   private updating = false;
 
   /** At start: say so if there is a newer Rogue. Being offline or unable to update is no reason to complain. */

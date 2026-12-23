@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { ask as agyAsk } from './agy.js';
 import { ask as claudeAsk, type AskResult } from './claude-cli.js';
 import { get } from './http.js';
 import { writeAtomic } from './store.js';
@@ -21,6 +22,7 @@ export interface Provider {
 /** All but Anthropic speak OpenAI's chat completions format. */
 export const PROVIDERS: Provider[] = [
   { id: 'claude-code', name: 'Claude subscription (Claude Code CLI)', baseUrl: 'https://claude.ai', cli: true, ask: (args) => askClaudeCode(args) },
+  { id: 'agy', name: 'Antigravity (agy, run inside tmux)', baseUrl: 'https://antigravity.local', cli: true, ask: (args) => askAgy(args) },
   { id: 'anthropic', name: 'Anthropic (Claude)', baseUrl: 'https://api.anthropic.com/v1', env: 'ANTHROPIC_API_KEY', keys: 'https://platform.claude.com' },
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', env: 'OPENAI_API_KEY', keys: 'https://platform.openai.com/api-keys' },
   { id: 'google', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', env: 'GEMINI_API_KEY', keys: 'https://aistudio.google.com/apikey' },
@@ -48,7 +50,7 @@ export const EFFORT_TOKENS: Record<Effort, number> = { low: 2_000, medium: 8_000
 
 /** Providers that understand an effort level at all. Local servers and plain addresses mostly do not. */
 export const takesEffort = (r: { provider: string }): boolean =>
-  r.provider === 'claude-code' || r.provider === 'anthropic' || ['openai', 'openrouter', 'xai', 'groq', 'deepseek'].includes(r.provider);
+  r.provider === 'claude-code' || r.provider === 'agy' || r.provider === 'anthropic' || ['openai', 'openrouter', 'xai', 'groq', 'deepseek'].includes(r.provider);
 
 export const ModelRef = z.object({ provider: z.string(), baseUrl: z.url(), model: z.string().min(1), effort: Effort.optional() });
 export type ModelRef = z.infer<typeof ModelRef>;
@@ -153,6 +155,8 @@ export const CLAUDE_CODE_MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'clau
 /** The models a key can use. Also the cheapest way to find out whether the key works. */
 export async function listModels(r: { provider: string; baseUrl: string }, key: string | null, signal?: AbortSignal): Promise<string[]> {
   if (r.provider === 'claude-code') return [...CLAUDE_CODE_MODELS];
+  if (r.provider === 'agy') return [];
+
   const headers: Record<string, string> = r.provider === 'anthropic' ? { 'x-api-key': key ?? '', 'anthropic-version': '2023-06-01' } : key ? { authorization: `Bearer ${key}` } : {};
   // OpenRouter lists its models to anyone, so ask about the key itself first.
   if (r.provider === 'openrouter') await get(`${r.baseUrl}/key`, headers, signal);
@@ -166,6 +170,12 @@ export interface ProviderResult {
   text: string;
   costUsd: number;
   usage: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+}
+
+/** Call `agy` in a tmux session and map its output to the shared result shape. */
+export async function askAgy(args: { prompt: string; model: string; effort?: Effort; cwd?: string; signal?: AbortSignal; onSession?: (name: string) => void }): Promise<ProviderResult> {
+  const r = await agyAsk({ prompt: args.prompt, model: args.model, effort: args.effort, cwd: args.cwd ?? process.cwd(), signal: args.signal, onSession: args.onSession });
+  return { text: r.text, costUsd: r.costUsd, usage: {} };
 }
 
 /** Call the Claude Code CLI provider and map its output to the shared result shape. */

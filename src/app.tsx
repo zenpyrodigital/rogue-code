@@ -83,7 +83,7 @@ function Composer({ c, color }: { c: Controller; color: string }) {
       return ch.endsWith('\r') && whole.v.trim() ? send(whole.v) : set(whole);
     }
     const cur = now.current;
-    if (key.escape) { if (cur.v) set(draft()); else if (c.escape) c.escape(); else if (!p) c.interrupt?.(); return; }
+    if (key.escape) { if (cur.v) { set(draft()); return; } if (c.escape) return c.escape(); if (c.working) return c.interrupt?.(); if (!p) c.interrupt?.(); return; }
     if (key.tab) { if (!key.shift && chosen) set(draft(`/${chosen.name} `)); return; }
     if (p?.search && !found.length) {
       const hits = matches(p.choices, cur.v);

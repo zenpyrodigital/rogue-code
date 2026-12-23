@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { BudgetError, BUILD, RefusalError, SYSTEM, type Auth, type BuildJob, type CallContext, type Engine } from './engine.js';
 import { pool } from './github.js';
 import { AuthError, HttpError, post } from './http.js';
-import { askClaudeCode, isLocal, label, type ModelRef } from './providers.js';
+import { askAgy, askClaudeCode, isLocal, label, type ModelRef } from './providers.js';
 import { fit } from './room.js';
 import { buildTools } from './tools.js';
 
@@ -30,6 +30,15 @@ export class ChatEngine implements Engine {
 
   private async chat(messages: Message[], extra: Record<string, unknown>, ctx: CallContext, spent: { usd: number }, cwd?: string) {
     if (spent.usd >= ctx.budgetUsd) throw new BudgetError('Spend limit reached');
+    if (this.ref.provider === 'agy') {
+      const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
+      const r = await askAgy({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal,
+        onSession: (s) => ctx.log('info', `agy is running in tmux session ${s}. Watch it with: tmux attach -t ${s}`) });
+      spent.usd += r.costUsd;
+      ctx.spent(r.costUsd);
+      ctx.tokens?.(r.text.length / 4);
+      return { role: 'assistant' as const, content: r.text, tool_calls: undefined, cut: false };
+    }
     if (this.ref.provider === 'claude-code') {
       const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
       const r = await askClaudeCode({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal });

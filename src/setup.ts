@@ -3,6 +3,7 @@ import { ChatEngine } from './chat.js';
 import { available as claudeAvailable, login as claudeLogin, probe, signedIn } from './claude-cli.js';
 import type { Controller } from './controller.js';
 import { AuthError } from './http.js';
+import { available as agyThere } from './agy.js';
 import { CLAUDE_CODE_MODELS, endpoint, isLocal, keyId, label, listModels, looksUncensored, provider, PROVIDERS, takesEffort, type AuthMode, type Config, type Effort, type ModelRef, type Place, type Provider, type Settings } from './providers.js';
 
 type Role = 'single' | 'lead' | 'worker';
@@ -131,7 +132,7 @@ export class Setup {
     const rank = (p: Provider): number => (role === 'lead' ? (p.local ? 0 : p.id === 'openrouter' ? 1 : p.cli ? 3 : 2) : p.cli ? 0 : p.local ? 1 : 0);
     const id = await ui.choose(TITLE[role], [
       ...(before.length ? [{ value: 'saved', label: 'A provider you used before', hint: `${before.length} remembered` }] : []),
-      ...[...PROVIDERS].sort((a, b) => rank(a) - rank(b)).map((p) => ({ value: p.id, label: p.name, hint: p.cli ? (claudeAvailable(this.env) ? 'uses ~/.claude' : 'claude not on PATH') : p.local ? 'on this computer' : this.settings.key({ provider: p.id, baseUrl: p.baseUrl }) ? 'key found' : undefined })),
+      ...[...PROVIDERS].sort((a, b) => rank(a) - rank(b)).map((p) => ({ value: p.id, label: p.name, hint: p.id === 'agy' ? (agyThere() ? 'runs agy in tmux' : 'agy not on PATH') : p.cli ? (claudeAvailable(this.env) ? 'uses ~/.claude' : 'claude not on PATH') : p.local ? 'on this computer' : this.settings.key({ provider: p.id, baseUrl: p.baseUrl }) ? 'key found' : undefined })),
       { value: 'custom', label: 'Custom endpoint', hint: 'any OpenAI-compatible address' }]);
     if (id === 'saved' && before.length) {
       const pick = await ui.search('Which one?', before.map((p) => ({ value: `${p.provider}|${p.baseUrl}|${p.model}`, label: label(p) })));
@@ -146,7 +147,7 @@ export class Setup {
       return { where, models: before.filter((p) => keyId(p) === keyId(where)).map((p) => p.model).concat([model]).filter((m, k, all) => all.indexOf(m) === k) };
     }
     const known = provider(id);
-    if (known?.cli || id === 'anthropic') {
+    if ((known?.cli && id !== 'agy') || id === 'anthropic') {
       const choice = await this.claudeAuth();
       if (choice === 'claude-code') {
         const cc = provider('claude-code')!;
@@ -230,7 +231,7 @@ export class Setup {
     // An API key was just used to list models, so it works. A CLI sign-in is only known to exist,
     // so ask it something small: that is what a stale or revoked login fails on.
     if (ref.provider === 'anthropic') return true;
-    if (ref.provider === 'claude-code') {
+    if (ref.provider === 'claude-code' || ref.provider === 'agy') {
       this.ui.busy(`Trying ${ref.model}`);
       try { await probe(ref.model, this.env, ref.effort); return true; }
       catch (e) {
