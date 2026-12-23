@@ -33,7 +33,7 @@ test('menus, typing and switching modes', async () => {
 });
 test('logo: art is even, frames keep their size, and small terminals get less', () => {
   assert.ok(LOGO.length % 2 === 0 && LOGO.every((r) => r.length === LOGO[0]!.length));
-  for (const f of FRAMES) { assert.equal(f.rows.length, 12); assert.ok(f.rows.every((r) => r.length === 14), f.rows.join('\n')); }
+  for (const f of FRAMES) { assert.equal(f.rows.length, 8); assert.ok(f.rows.every((r) => r.length === 10), f.rows.join('\n')); }
   const at = (columns: number, color = true) => renderToString(<Banner columns={columns} color={color} />, { columns });
   assert.ok(at(100).includes(`v${VERSION}`) && at(100).split('\n').length > at(100, false).split('\n').length);
   for (const w of [100, 60, 59, 30, 20]) assert.ok(at(w).includes(VERSION), String(w));

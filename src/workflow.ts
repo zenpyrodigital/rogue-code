@@ -13,7 +13,7 @@ import { firstNotes, hasNotes, projectNotes } from './notes.js';
 import { packageLicenses } from './packages.js';
 import type { Sandbox } from './sandbox.js';
 import { writeAtomic, type Store } from './store.js';
-import { About, Blueprint, Brief, ChangeBlueprint, ChangeQuestions, ChangeScout, FitReport, Proposal, Questions, ScoutPlan, type Stack, type State, type Vetted } from './types.js';
+import { About, Blueprint, Brief, ChangeBlueprint, ChangeBrief, ChangeQuestions, ChangeScout, FitReport, Proposal, Questions, ScoutPlan, type Stack, type State, type Vetted } from './types.js';
 import { applyFit, readmeExcerpt, scout, vet } from './vet.js';
 
 export interface Deps { ui: UI; engine: Engine; src: Source; sandbox: Sandbox; store: Store; signal: AbortSignal;
@@ -30,7 +30,12 @@ const list = (xs: string[]): string => xs.map((x) => `- ${x}`).join('\n');
 
 export const show = {
   about: (a: About): string => `# ${a.name}\n\n${a.summary}\n\n**Language:** ${a.language}\n**Runs in:** ${a.image}\n**Install:** ${a.install || 'nothing'}\n**Test:** ${a.test || 'no tests found'}\n**Start:** ${a.start || 'not an app that starts'}\n**Style:** ${a.conventions}\n${a.limits.length ? `\n## Cannot be tested here\n${list(a.limits)}\n` : ''}`,
-  brief: (b: Brief): string => `# ${b.name}\n\n${b.summary}\n\n**For:** ${b.users}\n**Commercial:** ${b.commercial ? 'yes' : 'no'}\n\n## Must have\n${list(b.mustHaves)}\n\n## Out of scope\n${list(b.outOfScope)}\n`,
+  brief: (b: Brief): string => [
+    `# ${b.title ?? b.name}`, b.summary,
+    ...(b.title ? [] : [`**For:** ${b.users}\n**Commercial:** ${b.commercial ? 'yes' : 'no'}`]),
+    `## ${b.title ? 'What will change' : 'Must have'}\n${list(b.mustHaves)}`,
+    ...(b.outOfScope.length ? [`## ${b.title ? 'Not included' : 'Out of scope'}\n${list(b.outOfScope)}`] : []),
+  ].join('\n\n') + '\n',
   vetted: (vs: Vetted[]): string => `# Vetted projects\n\n${vs.map((v) =>
     `## ${v.score}  ${v.repo}\n${v.part} | ${v.license.id}${v.license.tier === 'permissive' ? '' : v.license.tier === 'copyleft' ? ' (needs your OK)' : ' (reference only)'} | ${v.stars} stars | upkeep ${v.upkeep.toFixed(0)}/10 | security ${v.security === null ? 'unknown' : `${v.security}/10`}\n${v.note || v.description}\n`).join('\n')}`,
   stack: (s: Stack, vs: Vetted[]): string => [
@@ -215,32 +220,34 @@ export class Workflow {
     if (x) await this.survey(x);
     const idea = this.state.idea + (x?.focus ? `\n(The user is in the folder ${x.focus}, so this is about that part unless they say otherwise.)` : '');
     const { questions } = x ? await this.ask('Thinking about the change', 'questions', ChangeQuestions,
-      `Someone wants this change to an existing project:\n${idea}\n\nThe project: ${JSON.stringify(x.about)}\n\nAsk only what you cannot work out yourself and what would really change the result. If the request is clear, ask nothing. Offer realistic options; they can also type their own answer.`) : await this.ask('Reading your idea', 'questions', Questions,
+      `Background, the project they are working on: ${JSON.stringify(x.about)}\n\nTheir request:\n${idea}\n\nAsk only about this request, never about the project in general. Ask only what you cannot work out yourself and what would really change the result. If the request is clear, ask nothing. Offer realistic options; they can also type their own answer.`) : await this.ask('Reading your idea', 'questions', Questions,
       `Someone wants to build this:\n${idea}\n\nAsk them the 2 to 5 questions whose answers would most change what gets built or which projects get reused. Make them specific to this idea, never generic, and skip anything they already told you. Include whether it is commercial, unless that is clear. Offer realistic options for this idea; they can also type their own answer.`);
     const answers: string[] = [];
     for (const q of questions) answers.push(`Q: ${q.question}\nA: ${await this.d.ui.ask(q.question, q.options)}`);
-    let prompt = x ? `Write a short brief for this change to an existing project: only the change, not the project. Must-haves are what will be different afterwards. Name it "${x.about!.name}".\n\nChange: ${idea}\n\n${answers.join('\n\n')}\n\nThe project: ${JSON.stringify(x.about)}`
-      : `Write a one-page brief for this app. Keep must-haves to what a first version needs.\n\nIdea: ${idea}\n\n${answers.join('\n\n')}`;
+    const said = [idea, ...answers];
+    let prompt = x ? `Background, the project they are working on: ${JSON.stringify(x.about)}\n\nTheir request:\n${said.join('\n\n')}\n\nState the goal of this request. Stay with what they asked: do not describe the project, and do not add features, tests, documentation or clean-ups they did not mention.`
+      : `Write a one-page brief for this app. Keep must-haves to what a first version needs, and keep every detail they gave.\n\nIdea: ${said.join('\n\n')}`;
     for (;;) {
-      const brief = await this.ask('Writing the brief', 'brief', Brief, prompt);
+      const written: Brief = x ? { name: x.about!.name, users: '', commercial: false, ...await this.ask('Working out the goal', 'brief', ChangeBrief, prompt) } : await this.ask('Writing the brief', 'brief', Brief, prompt);
+      const brief: Brief = { request: said.join('\n\n'), ...written };
       this.d.ui.log('doc', show.brief(brief));
       const change = await this.checkpoint('Is this the right goal?', 'ask');
       if (change === null) { this.state.brief = brief; this.d.store.doc('1-brief.md', show.brief(brief)); return this.next('scout'); }
-      prompt += `\n\nYour last brief: ${JSON.stringify(brief)}\nThe user wants this changed: ${change}`;
+      prompt += `\n\nYour last brief: ${JSON.stringify(written)}\nThe user wants this changed: ${change}`;
+      said.push(`Correction: ${change}`);
     }
   }
 
-  /** Work out what an existing project is, and let the user correct it. */
+  /** Work out what an existing project is and how it runs. */
   private async survey(x: NonNullable<State['existing']>): Promise<void> {
     if (!x.about) {
-      let prompt = `Work out what this project is and how to install, test and start it. Commands run in a Linux container with the project at /app, as an ordinary user without root, so system packages cannot be added. Only /app survives between commands: put Python packages in /app/.venv and run them from there. Nothing else is running, such as a database. For pnpm or yarn, use npx.\n\n${await overview(this.d.store.root)}`;
-      for (;;) {
-        const about = await this.ask('Reading the project', 'survey', About, prompt);
-        this.d.ui.log('doc', show.about(about));
-        const change = await this.checkpoint('Did Rogue understand this project?', 'pass');
-        if (change === null) { x.about = about; this.d.store.doc('0-project.md', show.about(about)); this.save(); break; }
-        prompt += `\n\nYour last answer: ${JSON.stringify(about)}\nThe user corrects it: ${change}`;
-      }
+      const prompt = `Work out what this project is and how to install, test and start it. Commands run in a Linux container with the project at /app, as an ordinary user without root, so system packages cannot be added. Only /app survives between commands: put Python packages in /app/.venv and run them from there. Nothing else is running, such as a database. For pnpm or yarn, use npx.\n\n${await overview(this.d.store.root)}`;
+      const about = x.about = await this.ask('Reading the project', 'survey', About, prompt);
+      this.d.store.doc('0-project.md', show.about(about));
+      this.save();
+      // One line only: they know their project. A wrong command can be corrected when it is first tried.
+      this.d.ui.log('info', `${about.name}: ${about.language}, ${about.test ? `tested with ${about.test}` : 'no tests found'}`);
+      if (about.limits.length) this.d.ui.log('info', `Cannot be tested here: ${about.limits.join('; ')}`);
     }
     if (!this.state.idea) { this.state.idea = await this.d.ui.ask(`What should change in ${x.about.name}?`); this.save(); }
   }

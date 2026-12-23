@@ -23,7 +23,7 @@ function project(files: Record<string, string> = {}) {
   return dir;
 }
 const about = { name: 'Shop', summary: 'Sells things.', language: 'JavaScript', image: 'node:22-bookworm', install: 'npm ci', test: 'npm test', start: '', health: null, conventions: 'Tabs.', limits: [] };
-const brief = { name: 'Shop', summary: 'Add two', users: 'u', mustHaves: ['two'], outOfScope: [], commercial: false };
+const brief = { title: 'Add a second line', name: 'Shop', summary: 'Add two', users: 'u', mustHaves: ['two'], outOfScope: [], commercial: false };
 const part = { name: 'ids', queries: ['nanoid'] };
 /** Answers like a model would; `borrow` makes it want outside code. */
 function brain(o: { borrow?: boolean; edit?: (root: string, n: number) => void } = {}) {
@@ -148,4 +148,12 @@ test('in an empty folder, a new app is built right there', async () => {
   const shell = new Shell(c, { budgetUsd: 10, home: tmp(), cwd: dir, source: async () => new FakeSource({}), sandbox: (root) => { made.push(root); return box(); },
     engine: { ...e, structured: async (n, s, p, x) => (n === 'intent' ? s.parse({ action: 'build', name: 'Zip', folder: '', idea: 'zip', query: '', reply: '' }) : n === 'questions' ? new Promise(() => {}) : e.structured(n, s, p, x)) } });
   void shell.run('a zip app'); for (let i = 0; i < 200 && !made.length; i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(new Store(dir).exists); assert.equal(made.length, 1);
+});
+
+test('the goal is about the request, in their own words, all the way through', async () => {
+  const dir = project(); const b = brain(); const x = await change(dir, b, box()); let n = 0;
+  x.ui.pick = (async (t: string) => (/right goal/.test(t) && n++ === 0 ? { text: 'only in app.js' } : { value: /ready/.test(t) ? 'home' : 'ok' })) as never; await x.make().run();
+  const doc = x.ui.logs.find((l) => /What will change/.test(l))!; assert.match(doc, /# Add a second line/); assert.doesNotMatch(doc, /Commercial|For:|Sells things|Out of scope/); assert.ok(!x.ui.logs.some((l) => /Sells things/.test(l)));
+  assert.match(b.prompts.brief![0]!, /project they are working on[\s\S]*Their request:\nadd two/); assert.equal(x.state.brief!.request, 'add two\n\nCorrection: only in app.js');
+  for (const p of [b.prompts['search plan']![0]!, b.prompts.blueprint![0]!, b.builds[0]!]) assert.match(p, /"request":"add two\\n\\nCorrection: only in app\.js"/);
 });

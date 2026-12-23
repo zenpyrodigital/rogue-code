@@ -43,17 +43,15 @@ export function Banner({ columns, color }: { columns: number; color: boolean }) 
 }
 
 // The mini devil, drawn by hand: at this size a shrunken photo is only a blur.
-const MINI = { r: '#e5162d', d: '#a80d20', h: '#ff8a7a', k: '#2a0004', t: '#ff5a66' };
-const HEAD = ['r............r', 'rr..hhhhhh..rr', '.rrhhhhhhhhrr.', '.rhhrrrrrrhhr.', 'rrrrrrrrrrrrrr'];
-const GRIN = [...HEAD, 'rrkkrrrrrrkkrr', 'rrrkkrrrrkkrrr', 'rrrrrrrrrrrrrr', 'rrkkkkkkkkkkrr', '.drkkkkkkkkrd.', '..dddddddddd..'];
-const LAUGH = [...HEAD, 'rrkkrrrrrrkkrr', 'rrrrrrrrrrrrrr', 'rrkkkkkkkkkkrr', 'rrkkkkkkkkkkrr', '.drkkttttkkrd.', '..dddddddddd..'];
-const BLANK = '.'.repeat(14);
-/** Grin, then three ha's: the head bounces up as the mouth opens. */
+// Four lines tall: any smaller and the eyes run into the mouth.
+const MINI = { r: RED, d: '#a80d20', h: '#ff8a7a', k: '#2a0004', t: '#ff5a66' };
+const HEAD = ['r........r', 'rrhhhhhhrr', '.rhrrrrhr.', 'rkkrrrrkkr'];
+const GRIN = [...HEAD, 'rrkkrrkkrr', 'rrrrrrrrrr', 'rrkkkkkkrr', '.dddddddd.'];
+const LAUGH = [...HEAD, 'rrrrrrrrrr', 'rrkkkkkkrr', 'rrkkttkkrr', '.dddddddd.'];
+/** Grin, then three ha's: the eyes narrow as the mouth opens. */
 export const FRAMES: { rows: string[]; ha: string }[] = [
-  { rows: [BLANK, ...GRIN], ha: '' }, { rows: [BLANK, ...GRIN], ha: '' },
-  { rows: [...LAUGH, BLANK], ha: 'ha' }, { rows: [BLANK, ...GRIN], ha: 'ha' },
-  { rows: [...LAUGH, BLANK], ha: 'ha ha' }, { rows: [BLANK, ...GRIN], ha: 'ha ha' },
-  { rows: [...LAUGH, BLANK], ha: 'ha ha ha' }, { rows: [BLANK, ...LAUGH], ha: 'ha ha ha' },
+  { rows: GRIN, ha: '' }, { rows: GRIN, ha: '' }, { rows: LAUGH, ha: 'ha' }, { rows: GRIN, ha: 'ha' },
+  { rows: LAUGH, ha: 'ha ha' }, { rows: GRIN, ha: 'ha ha' }, { rows: LAUGH, ha: 'ha ha ha' }, { rows: LAUGH, ha: 'ha ha ha' },
 ];
 
 const two = (n: number): string => String(n).padStart(2, '0');

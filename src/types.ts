@@ -33,7 +33,20 @@ export const Brief = z.object({
   outOfScope: z.array(z.string()),
   commercial: z.boolean().describe('Will it be sold or used in a business?'),
 });
-export type Brief = z.infer<typeof Brief>;
+export type Brief = z.infer<typeof Brief> & {
+  /** What the user typed and answered, word for word. Every later step sees it next to the brief. */
+  request?: string;
+  /** For a change to an existing project: what the change is called. */
+  title?: string;
+};
+
+/** The goal of a change. Nothing here asks about the project as a whole, or the model would describe that instead. */
+export const ChangeBrief = z.object({
+  title: z.string().describe('The change itself in 3 to 8 words, such as "Add a dark mode switch". Never the name of the project'),
+  summary: z.string().describe('What will be different once this is done, in 1 or 2 sentences. Do not describe the project'),
+  mustHaves: z.array(z.string()).min(1).max(6).describe('What the user will be able to see or check afterwards. Only what they asked for'),
+  outOfScope: z.array(z.string()).max(3).describe('Only what they might wrongly expect from this change. Usually empty'),
+});
 
 const Part = z.object({
     name: z.string().describe('A part of the app, or "whole app"'),

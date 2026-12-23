@@ -159,17 +159,19 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       throw e;
     } finally { this.ui.busy(null); this.ui.interrupt = undefined; this.stop = null; }
 
+    // Their own words come first. The model's version only adds what came up earlier in the conversation.
+    const wish = this.talk.length > 1 && r.idea.trim() && r.idea.trim() !== text ? `${text}\n(In full, from the conversation: ${r.idea.trim()})` : text;
     if (r.action === 'scout' && r.query.trim()) return this.scout(r.query);
     if (r.action === 'change') {
       const folder = r.folder.trim() || this.here;
-      if (folder) { this.talk = []; return this.open(folder, r.idea || text, spent); }
+      if (folder) { this.talk = []; return this.open(folder, wish, spent); }
       r.reply = 'Which project should change? Open it with /open and its folder, for example: /open ~/code/my-app';
     }
     if (r.action !== 'build') {
       this.talk.push(`Rogue: ${r.reply}`);
       return this.ui.log('agent', r.reply || 'Tell me what you would like to build.');
     }
-    const state = newState(r.idea || text, this.ui.mode(), this.o.budgetUsd);
+    const state = newState(wish, this.ui.mode(), this.o.budgetUsd);
     state.spentUsd = spent;
     const store = new Store(this.folder(r.name || text));
     store.create(state);
