@@ -85,7 +85,8 @@ export class Shell {
     const main = this.o.model ? { ...c.main, model: this.o.model } : c.main;
     this.config = { ...c, main };
     this.ui.brain = c.mode === 'evil' ? `evil: ${main.model} > ${c.workers.map((w) => w.model).join(', ')}` : main.model;
-    return c.mode === 'evil' ? new EvilEngine(one(main), this.config, this.auth) : one(main);
+    if (c.mode !== 'evil') return one(main);
+    return new EvilEngine(one(main), this.config, this.auth, process.env, () => this.ui.quiet());
   }
 
   /** The engine from the last setup. Without one, a Claude key in the environment will do; else run setup now. */
@@ -372,6 +373,10 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       case 'quit': case 'exit': void this.quit(); return true;
       case 'mode':
         if (MODES.includes(arg as Mode)) ui.setMode(arg as Mode); else ui.log('warn', `Pick one: /mode ${MODES.join(', /mode ')}`);
+        return true;
+      case 'quiet':
+        ui.setQuiet(!ui.quiet());
+        ui.log('info', ui.quiet() ? 'Quiet: refusals and hedges are hidden until you say /quiet again' : 'Not quiet any more');
         return true;
       case 'budget': {
         const usd = Number(arg.replace('$', ''));

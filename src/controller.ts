@@ -63,6 +63,12 @@ export class Controller implements UI {
   busy(label: string | null): void { if (label && !this.work.since) this.work.since = Date.now(); this.working = label && clean(label); this.changed(); }
 
   mode(): Mode { return this.current; }
+
+  /** Quiet hides the notices that change no work: refusals that get reframed, hedged answers. */
+  private soft = false;
+  quiet(): boolean { return this.soft; }
+  setQuiet(on: boolean): void { this.soft = on; this.changed(); }
+
   setMode(mode: Mode): void {
     if (mode === this.current) return;
     this.current = mode;

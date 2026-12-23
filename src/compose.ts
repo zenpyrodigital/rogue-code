@@ -58,6 +58,7 @@ export const COMMANDS: { name: string; arg?: string; help: string; where: 'home'
   { name: 'stop', help: 'Save this project and go back to the start', where: 'project' },
   { name: 'status', help: 'Show the plan and progress', where: 'project' },
   { name: 'mode', arg: '<plan|approve|auto>', help: 'Switch mode (or Shift+Tab)', where: 'both' },
+  { name: 'quiet', help: 'Hide refusal notices and other chatter that changes no work', where: 'both' },
   { name: 'budget', arg: '<usd>', help: 'Set the spend limit', where: 'both' },
   { name: 'help', help: 'Show commands and keys', where: 'both' },
   { name: 'quit', help: 'Save and leave', where: 'both' },

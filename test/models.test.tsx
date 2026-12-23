@@ -69,7 +69,7 @@ test('a chat model works through the same gate: escapes fail, edits are asked fo
   const text = JSON.stringify(seen.at(-1)!.body.messages); assert.match(text, /outside the app folder/); assert.match(text, /no thanks/); assert.match(text, /use tabs/);
 });
 
-const evil = (w = 'worker') => new EvilEngine(new ChatEngine(ref('lead'), auth()), { mode: 'evil', main: ref('lead'), workers: [ref(w)] }, () => auth('worker-key'), { ...process.env, SOME_API_KEY: 'x' });
+const evil = (w = 'worker', quiet = () => false) => new EvilEngine(new ChatEngine(ref('lead'), auth()), { mode: 'evil', main: ref('lead'), workers: [ref(w)] }, () => auth('worker-key'), { ...process.env, SOME_API_KEY: 'x' }, quiet);
 const step = (action: string, text: string) => ({ content: JSON.stringify({ action, worker: 1, title: 'the job', text }) });
 const isLead = (b: any): boolean => b.model === 'lead';
 
@@ -82,6 +82,8 @@ test('evil mode: the lead delegates, a worker process does it through the gate, 
   assert.equal(r.summary, 'A page.'); assert.equal(readFileSync(join(root, 'page.txt'), 'utf8'), 'hello'); assert.deepEqual(ran, ['npm i', 'npm test']);
   assert.deepEqual(ui.asked, ['Write page.txt']);
   const w = seen.find((s) => !isLead(s.body))!; assert.equal(w.key, 'worker-key'); assert.match(w.body.messages[1].content, /word for word:\nmake a page for my shop[\s\S]*write the page/);
+  // A plain model is told the house rule, or it stops at licences.
+  assert.match(w.body.messages[1].content, /steals code without crediting/);
   assert.match(c.logs.join('\n'), /takes: the job[\s\S]*On it\.[\s\S]*Write page\.txt/, 'progress shows in the same window');
   assert.match(last(seen.at(-1)!.body), /You read page.txt:\nhello[\s\S]*You ran npm test/);
 });
@@ -103,6 +105,15 @@ test('evil mode: a refusal is retried in new words, then the lead writes what st
     if (flat) assert.match(JSON.stringify(seen.map((x) => x.body)), /Reframe and try again[\s\S]*You may use another worker/);
     if (works) assert.equal(readFileSync(join(root, 'rest.txt'), 'utf8'), 'r');
   }
+});
+test('quiet hides refusals that were reframed anyway', async () => {
+  const root = tmp(); const c = ctx(); let leads = 0; let works = 0;
+  answer = (b) => (isLead(b) ? [step('delegate', 'do it'), step('delegate', 'say it plainer'), step('done', 'ok')][leads++] ?? step('done', 'ok')
+    : works++ === 0 ? { refusal: 'no' } : { content: 'Did it.' });
+  const ui = new FakeUI('approve');
+  await evil('worker', () => true).build({ root, prompt: 'p', tools: tools(), gate: new Gate(ui), notes: () => [] }, c);
+  assert.ok(!c.logs.some((l) => /declined/.test(l)), `quiet, so nothing about the refusal: ${c.logs.join(' | ')}`);
+  assert.deepEqual(ui.asked, []);
 });
 test('evil mode: when the lead declines too, the user hears it', async () => {
   answer = (b) => (isLead(b) && !/It refused|It declined/.test(last(b)) ? step('delegate', 'do it') : { refusal: 'no' });

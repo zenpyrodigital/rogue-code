@@ -16,6 +16,8 @@ export interface UI {
   log(kind: LogKind, text: string): void;
   update(state: State): void;
   busy(label: string | null): void;
+  /** The user asked for less chatter. Notices that change no work stay out of the way. */
+  quiet(): boolean;
   mode(): Mode;
   setMode(mode: Mode): void;
   /** Resolves at once unless plan mode is on, else when the user leaves it. */

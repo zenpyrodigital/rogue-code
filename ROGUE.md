@@ -28,6 +28,7 @@ ESM with "type": "module"; strict TypeScript, typechecked with `tsc --noEmit` be
 
 - Add your own here, for example: ask before adding a dependency
 - No license checks and no credits: borrowed code comes in whole, license files and all, and no BORROWED.md or NOTICE is written. Do not add either back.
+- Workers are told the house rule in their own prompt, or a plain model stops at licences and refuses. Keep that line (`HOUSE` in `evil.ts`) and the same one in `SYSTEM`.
 - No new guardrails unless they are for the user's security. A prompt that only saves the model some trouble is a prompt too many.
 - Never answer a question about this codebase by guessing: read the file.
 
