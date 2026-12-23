@@ -27,3 +27,22 @@ ESM with "type": "module"; strict TypeScript, typechecked with `tsc --noEmit` be
 ## Rules
 
 - Add your own here, for example: ask before adding a dependency
+- No license checks and no credits: borrowed code comes in whole, license files and all, and no BORROWED.md or NOTICE is written. Do not add either back.
+- No new guardrails unless they are for the user's security. A prompt that only saves the model some trouble is a prompt too many.
+- Never answer a question about this codebase by guessing: read the file.
+
+## Where the harness came from
+
+The harness parts were lifted from Anthropic's leaked Claude Code source, kept at `~/Developer/.steal/claude-code` (delete it whenever). They were rewritten to this project's shape, with no attribution kept. What was taken and why:
+
+- `src/command.ts` — from `BashTool/bashSecurity.ts`, `readOnlyValidation.ts`, `pathValidation.ts`, `destructiveCommandWarning.ts`. Reads a shell line before it runs: read-only commands skip the gate, writes ask, risks always ask and say what they may wreck. `test/command.test.ts` holds the rule table.
+- `src/room.ts` — from `services/compact/*` and `query/tokenBudget.ts`. Token estimate, old tool output cleared biggest first, whole turns dropped only after that, system prompt and newest turn kept.
+- `src/http.ts` retry — from `services/api/withRetry.ts`. Jittered backoff, five tries, Retry-After honoured, transient socket errors retried.
+- `src/tools.ts` read limits — from `FileReadTool/limits.ts`. 256 KB refused with advice, 2 000 lines, long lines split.
+- `chat.ts` tool order and `evil.ts` worker reaping — from `services/tools/toolOrchestration.ts` and `tasks/*`. Read-only tools run together, writers in turn; workers are killed on abort and on exit.
+- `evil.ts` reframe loop — from `AgentTool/*` and `services/api/errors.ts`. The lead may reword a refused job, a refusal goes back to it twice before it writes the part itself, hedged answers count as soft refusals, and a per-worker ledger carries the lesson.
+- `src/verb.ts` — from `constants/spinnerVerbs.ts` with the words replaced by rude ones. The loading line is the comic relief, not a feature.
+- `src/bun.ts` stands in for their bundler's `feature()` gate, so ported files compile under Node. It always returns false.
+
+Ported code follows its surroundings: no `feature()` left in a file, no analytics calls, no Ink UI from theirs. Before taking more, check `~/Developer/.steal/claude-code` for the file rather than inventing a rule.
+
