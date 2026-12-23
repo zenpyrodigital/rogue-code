@@ -1,3 +1,4 @@
+import { editorCommand, openEditor } from './editor.js';
 import type { Choice, LogKind, UI } from './gate.js';
 import { MODES, type Mode, type State } from './types.js';
 
@@ -23,6 +24,8 @@ export class Controller implements UI {
   private listeners = new Set<() => void>();
   private waiting: (() => void)[] = [];
   onMode?: (m: Mode) => void;
+  /** Set by the app: hands the terminal to another program while `fn` runs. */
+  suspend?: (fn: () => Promise<void>) => Promise<void>;
 
   constructor(mode: Mode) { this.current = mode; }
 
@@ -70,6 +73,17 @@ export class Controller implements UI {
       shown = [...lines.slice(0, BODY_LINES), `... ${lines.length - BODY_LINES} more lines: scroll up for all of it`].join('\n');
     }
     return this.push((id, done) => ({ id, type: 'choose', title: clean(title), body: shown, choices: choices.map((c) => ({ ...c, label: clean(c.label) })), done })) as Promise<T>;
+  }
+
+  async edit(path: string, text: string): Promise<string | null> {
+    let out = text;
+    try {
+      const open = async (): Promise<void> => { out = openEditor(path, text); };
+      await (this.suspend ? this.suspend(open) : open());
+    } catch (e) { this.log('error', (e as Error).message); return null; }
+    if (out !== text) return out;
+    this.log('info', `Nothing changed in ${editorCommand()}. If it opens in its own window, it needs a wait option, such as EDITOR="code --wait".`);
+    return null;
   }
 
   ask(question: string, options: string[] = [], initial = ''): Promise<string> {

@@ -1,6 +1,6 @@
 // Runs the real Agent SDK against a local fake of the Messages API: checks the wiring without a key or spend.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -68,4 +68,23 @@ test('build: escapes are denied, edits and commands go through the gate', async 
   assert.deepEqual(ui.asked, ['Write a.txt']);
   const names = requests[0].tools.map((t: any) => t.name);
   assert.ok(!names.includes('Bash') && names.includes('mcp__rogue__borrow'), names.join());
+});
+test('build: the file ends up exactly as the user edited it, and the model is told', async () => {
+  const root = tmp(); const a = join(root, 'a.txt'); const b = join(root, 'b.ts');
+  writeFileSync(b, 'one\ntwo\nthree\n');
+  requests.length = 0;
+  script = [
+    () => [{ type: 'tool_use', name: 'Write', input: { file_path: a, content: 'model' } }],
+    () => [{ type: 'tool_use', name: 'Read', input: { file_path: b } }],
+    () => [{ type: 'tool_use', name: 'Edit', input: { file_path: b, old_string: 'two', new_string: 'TWO' } }],
+    () => [{ type: 'text', text: 'Done.' }],
+  ];
+  const none = async () => '';
+  const ui = new FakeUI('approve', [[/with your edits/, 'yes'], [/^(Write|Edit)/, 'edit']]);
+  ui.edits = ['mine\n', 'one\nmy two   \nthree\n'];
+  await new ClaudeEngine('sk-test').build({ root, prompt: 'go', tools: { run: none, list: none, read: none, borrow: none, decide: none }, gate: new Gate(ui) }, ctx());
+  assert.equal(readFileSync(a, 'utf8'), 'mine\n');
+  assert.equal(readFileSync(b, 'utf8'), 'one\nmy two   \nthree\n');
+  assert.deepEqual(ui.opened, ['model', 'one\nTWO\nthree\n'], 'the editor opens the whole proposed file');
+  assert.match(JSON.stringify(requests[1].messages), /user edited this change/);
 });

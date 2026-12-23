@@ -1,4 +1,4 @@
-import { Box, Static, Text, useInput } from 'ink';
+import { Box, Static, Text, useApp, useInput } from 'ink';
 import { useEffect, useReducer, useState } from 'react';
 import type { Controller, LogLine, Prompt } from './controller.js';
 import type { LogKind } from './gate.js';
@@ -87,6 +87,8 @@ function Busy({ label }: { label: string }) {
 export function App({ c, onQuit }: { c: Controller; onQuit(): void }) {
   const [, redraw] = useReducer((x: number) => x + 1, 0);
   useEffect(() => c.subscribe(redraw), [c]);
+  const { suspendTerminal } = useApp();
+  useEffect(() => { c.suspend = (fn) => suspendTerminal(fn); }, [c, suspendTerminal]);
   useInput((ch, key) => {
     if (key.tab && key.shift) c.cycleMode();
     if (key.ctrl && ch === 'c') onQuit();

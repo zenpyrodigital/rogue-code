@@ -1,5 +1,6 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { changes } from './editor.js';
 import type { Mode, State } from './types.js';
 
 export type LogKind = 'step' | 'info' | 'agent' | 'tool' | 'ok' | 'warn' | 'error' | 'doc';
@@ -16,6 +17,8 @@ export interface UI {
   leftPlanMode(): Promise<void>;
   choose<T extends string>(title: string, choices: Choice<T>[], body?: string): Promise<T>;
   ask(question: string, options?: string[], initial?: string): Promise<string>;
+  /** Open text in the user's editor. Null when nothing was changed or the editor failed. */
+  edit(path: string, text: string): Promise<string | null>;
 }
 
 export interface Request {
@@ -26,8 +29,11 @@ export interface Request {
   key: string;
   /** Asked in every mode, and never remembered. */
   force?: boolean;
+  /** For file changes: the file now and as proposed, so the user can edit the result. */
+  file?: FileChange;
 }
-export type Verdict = { ok: true; command?: string } | { ok: false; message: string };
+export interface FileChange { path: string; before: string; after: string }
+export type Verdict = { ok: true; command?: string; text?: string } | { ok: false; message: string };
 
 /** The one place where the three modes decide whether an action may run. */
 export class Gate {
@@ -38,14 +44,22 @@ export class Gate {
     await this.ui.leftPlanMode();
     if (!r.force && (this.ui.mode() === 'auto' || this.always.has(r.key))) return { ok: true };
     const choices: Choice<'yes' | 'edit' | 'always' | 'no'>[] = [{ value: 'yes', label: 'Accept' }];
+    if (r.file) choices.push({ value: 'edit', label: 'Edit the file', hint: 'opens your editor' });
     if (r.kind === 'command') choices.push({ value: 'edit', label: 'Edit the command' });
     if (!r.force) {
       choices.push({ value: 'always', label: { edit: 'Always allow file edits', command: 'Always allow this exact command', borrow: 'Always allow from this repo' }[r.kind] });
     }
     choices.push({ value: 'no', label: 'Reject, and say what to do instead' });
-    const pick = await this.ui.choose(r.title, choices, r.body);
-    if (pick === 'yes') return { ok: true };
-    if (pick === 'always') { this.always.add(r.key); return { ok: true }; }
+    let text: string | undefined;
+    let pick = await this.ui.choose(r.title, choices, r.body);
+    // Saving in the editor is not approval: show the result and ask again.
+    while (pick === 'edit' && r.file) {
+      text = await this.ui.edit(r.file.path, text ?? r.file.after) ?? text;
+      pick = await this.ui.choose(text === undefined ? r.title : `${r.title} (with your edits)`, choices, text === undefined ? r.body : changes(r.file.before, text));
+    }
+    const accepted: Verdict = text === undefined ? { ok: true } : { ok: true, text };
+    if (pick === 'yes') return accepted;
+    if (pick === 'always') { this.always.add(r.key); return accepted; }
     if (pick === 'edit') return { ok: true, command: await this.ui.ask('Command to run', undefined, r.body) };
     const note = await this.ui.ask('What should it do instead?');
     return { ok: false, message: `The user rejected this${note ? ` and said: ${note}` : '. Try another way.'}` };

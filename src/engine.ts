@@ -1,9 +1,10 @@
 import { createSdkMcpServer, query, tool, type HookCallback, type Options } from '@anthropic-ai/claude-agent-sdk';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { confine, type Gate, type LogKind } from './gate.js';
+import { confine, type FileChange, type Gate, type LogKind } from './gate.js';
+import { writeAtomic } from './store.js';
 
 export class BudgetError extends Error {}
 
@@ -68,6 +69,19 @@ export function preview(tool: string, input: Record<string, unknown>): string {
   return tool === 'Edit' ? `${mark(s('old_string'), '-')}\n${mark(s('new_string'), '+')}` : mark(s('content'), '+');
 }
 
+/** What a Write or Edit call would turn the file into, or undefined when the call would fail anyway. */
+export function fileChange(root: string, tool: string, input: Record<string, unknown>): FileChange | undefined {
+  const path = confine(root, String(input.file_path), true);
+  const before = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  if (tool === 'Write') return { path, before, after: String(input.content) };
+  const from = String(input.old_string);
+  const to = String(input.new_string);
+  if (from === '') return before === '' ? { path, before, after: to } : undefined;
+  const hits = before.split(from).length - 1;
+  if (hits === 0 || (hits > 1 && input.replace_all !== true)) return undefined;
+  return { path, before, after: before.split(from).join(to) };
+}
+
 export class ClaudeEngine implements Engine {
   private totals = new Map<string, number>();
   constructor(private key: string, private model = 'claude-opus-5-6') {}
@@ -125,18 +139,36 @@ export class ClaudeEngine implements Engine {
       if (!problem) return {};
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: problem } };
     };
+    const edited = new Map<string, { path: string; text: string }>();
+    const afterEdit: HookCallback = async (input) => {
+      if (input.hook_event_name !== 'PostToolUse') return {};
+      const e = edited.get(input.tool_use_id);
+      if (!e) return {};
+      edited.delete(input.tool_use_id);
+      // The tool may tidy what it writes, so make sure the file is exactly what the user saved.
+      const path = confine(job.root, e.path, true);
+      if (readFileSync(path, 'utf8') !== e.text) writeAtomic(path, e.text);
+      return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `The user edited this change before accepting it, so ${path} differs from what you proposed. Read it again before you go on, and keep the user's edits.` } };
+    };
     const r = await this.drive(job.prompt, {
       ...this.options(ctx), cwd: job.root, systemPrompt: BUILD, resume: job.session, maxTurns: 150,
       tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep'],
       mcpServers: { rogue: server(job.tools) },
       permissionMode: 'default',
-      hooks: { PreToolUse: [{ hooks: [guard], onFailure: 'block' }] },
-      canUseTool: async (name, input) => {
+      hooks: { PreToolUse: [{ hooks: [guard], onFailure: 'block' }], PostToolUse: [{ hooks: [afterEdit] }] },
+      canUseTool: async (name, input, { toolUseID }) => {
         // Rogue's own tools do their own asking, because they know the license and the command.
         if (name.startsWith('mcp__rogue__')) return { behavior: 'allow', updatedInput: input };
         if (name !== 'Write' && name !== 'Edit') return { behavior: 'deny', message: `${name} is not available` };
         const path = String(input.file_path);
-        const v = await job.gate.check({ kind: 'edit', key: 'edit', title: `${name} ${path.replace(job.root + '/', '')}`, body: preview(name, input) });
+        const file = fileChange(job.root, name, input);
+        const v = await job.gate.check({ kind: 'edit', key: 'edit', title: `${name} ${path.replace(job.root + '/', '')}`, body: preview(name, input), file });
+        if (v.ok && v.text !== undefined && file) {
+          if (v.text === file.before) return { behavior: 'deny', message: 'The user edited this back to how the file already is. Leave it unchanged.' };
+          edited.set(toolUseID, { path, text: v.text });
+          ctx.log('tool', `${name} ${path.replace(job.root + '/', '')} (with your edits)`);
+          return { behavior: 'allow', updatedInput: name === 'Write' ? { ...input, content: v.text } : { file_path: input.file_path, old_string: file.before, new_string: v.text } };
+        }
         if (v.ok) ctx.log('tool', `${name} ${path.replace(job.root + '/', '')}`);
         return v.ok ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: v.message };
       },

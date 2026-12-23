@@ -1,6 +1,6 @@
 import type { z } from 'zod';
 import type { BuildJob, CallContext, Engine } from './engine.js';
-import { preview } from './engine.js';
+import { fileChange, preview } from './engine.js';
 import { confine } from './gate.js';
 import { writeAtomic } from './store.js';
 import type { Blueprint, Brief, FitReport, Proposal, ScoutPlan } from './types.js';
@@ -80,9 +80,9 @@ export class DemoEngine implements Engine {
 
   async build(job: BuildJob, ctx: CallContext): Promise<{ session: string; summary: string }> {
     const write = async (path: string, content: string): Promise<void> => {
-      const v = await job.gate.check({ kind: 'edit', key: 'edit', title: `Write ${path}`, body: preview('Write', { content }) });
+      const v = await job.gate.check({ kind: 'edit', key: 'edit', title: `Write ${path}`, body: preview('Write', { content }), file: fileChange(job.root, 'Write', { file_path: path, content }) });
       if (!v.ok) throw new Error(`The demo is scripted and cannot adapt. ${v.message}`);
-      writeAtomic(confine(job.root, path, true), content);
+      writeAtomic(confine(job.root, path, true), v.text ?? content);
       ctx.log('tool', `Write ${path}`);
     };
     if (/^Task 1\//.test(job.prompt)) await write('package.json', PKG);

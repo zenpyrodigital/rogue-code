@@ -18,6 +18,8 @@ export class FakeUI implements UI {
   update() {} busy() {}
   mode() { return this.m; } setMode(m: Mode) { this.m = m; }
   async leftPlanMode() { if (this.m === 'plan') throw new Error('would wait in plan mode'); }
+  edits: string[] = []; opened: string[] = [];
+  async edit(_p: string, t: string) { this.opened.push(t); return this.edits.shift() ?? null; }
   private answer(title: string): string {
     this.asked.push(title);
     const r = this.rules.find(([re]) => re.test(title));

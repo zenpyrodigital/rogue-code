@@ -21,7 +21,7 @@ Each step saves its result in `.rogue/`, so `rogue resume` carries on after you 
 ## Modes (Shift+Tab)
 
 - **plan**: everything up to the blueprint. App code is never touched.
-- **approve** (default): asks before each edit, command and borrowed piece.
+- **approve** (default): asks before each edit, command and borrowed piece. You can change a command, or open a file change in your editor (`$VISUAL`, `$EDITOR`, else `vi`), before accepting it.
 - **auto**: asks for the goal and the stack, then builds alone. Still stops for copyleft licenses, suspicious files, paid services, the spend limit, and a task that fails 3 times.
 
 ## Rules the model cannot change

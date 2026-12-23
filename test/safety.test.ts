@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Borrower, suspicious } from '../src/borrow.js';
 import { clean } from '../src/controller.js';
-import { checkBuiltin } from '../src/engine.js';
+import { changes, openEditor } from '../src/editor.js';
+import { checkBuiltin, fileChange } from '../src/engine.js';
 import { confine, Gate } from '../src/gate.js';
 import { Git } from '../src/git.js';
 import { dockerArgs } from '../src/sandbox.js';
@@ -88,4 +89,28 @@ test('git: rollback restores the folder; nested repos are refused', async () => 
   assert.equal(readFileSync(join(root, 'a'), 'utf8'), '1'); assert.ok(!existsSync(join(root, 'b')));
   mkdirSync(join(root, 'sub')); execFileSync('git', ['init', '-q', join(root, 'sub')]);
   await assert.rejects(g.commit('x'), /Nested git/);
+});
+test('editing asks again before applying, and a cancelled edit changes nothing', async () => {
+  const file = { path: 'a', before: 'x', after: 'y' }; const r = { kind: 'edit' as const, key: 'edit', title: 'T', body: '', file };
+  const ui = new FakeUI('approve', [[/with your edits/, 'yes'], [/^T$/, 'edit']]); ui.edits = ['z'];
+  assert.deepEqual(await new Gate(ui).check(r), { ok: true, text: 'z' });
+  assert.deepEqual(ui.asked, ['T', 'T (with your edits)']);
+  const no = new FakeUI('approve', [[/with your edits/, 'no'], [/^T$/, 'edit'], [/instead/, 'stop']]); no.edits = ['z'];
+  assert.equal((await new Gate(no).check(r)).ok, false);
+});
+test('the proposed file is worked out from the call', () => {
+  const root = tmp(); writeFileSync(join(root, 'a'), 'x $& x');
+  const e = (o: object) => fileChange(root, 'Edit', { file_path: 'a', ...o })?.after;
+  assert.equal(e({ old_string: 'x', new_string: '$1', replace_all: true }), '$1 $& $1');
+  assert.equal(e({ old_string: 'x', new_string: 'y' }), undefined);
+  assert.equal(e({ old_string: 'nope', new_string: 'y' }), undefined);
+  assert.equal(changes('a\nb\nc', 'a\nB\nc'), '  from line 2\n- b\n+ B');
+  assert.match(changes('a', 'a'), /No difference/);
+});
+test('the editor gets a copy; failure keeps nothing', async () => {
+  const old = process.env.VISUAL;
+  try {
+    process.env.VISUAL = "sed -i.bak 's/a/b/'"; assert.equal(openEditor('/x/my file.ts', 'a\n'), 'b\n');
+    process.env.VISUAL = 'false'; assert.throws(() => openEditor('x', 'a'), /ended with code 1/);
+  } finally { if (old === undefined) delete process.env.VISUAL; else process.env.VISUAL = old; }
 });
