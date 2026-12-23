@@ -8,7 +8,7 @@ import type { LogKind } from './gate.js';
 import { STEPS, type Mode, type State } from './types.js';
 
 const MODE_COLOR: Record<Mode, string> = { plan: 'cyan', approve: 'yellow', auto: 'magenta' };
-const MODE_HINT: Record<Mode, string> = { plan: 'proposes only, no app code', approve: 'asks before each change', auto: 'stops for licenses, cost, failures' };
+const MODE_HINT: Record<Mode, string> = { plan: 'proposes only, no app code', approve: 'asks before each change', auto: 'stops for cost, failures' };
 const LOOK: Record<LogKind, { mark: string; color?: string; dim?: boolean }> = {
   you: { mark: '›', color: 'cyan' }, step: { mark: '', color: 'green' }, info: { mark: '·' }, agent: { mark: '●' }, tool: { mark: '↳', dim: true },
   ok: { mark: '✓', color: 'green' }, warn: { mark: '!', color: 'yellow' }, error: { mark: '✗', color: 'red' }, doc: { mark: '' },

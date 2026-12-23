@@ -83,7 +83,7 @@ async function main(): Promise<number> {
 
   async function open(first?: string): Promise<number> {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Rogue is a conversation, so run it in a terminal. `rogue --help` lists what works without one.');
-    const ui = new Controller((o.mode as Mode | undefined) ?? 'approve');
+    const ui = new Controller((o.mode as Mode | undefined) ?? 'auto');
     let github: Promise<GitHub> | undefined;
     const shell = new Shell(ui, { budgetUsd: budget ?? 10, model: o.model, dir: o.dir, source: () => (github ??= GitHub.connect()), findUpdate, cwd: process.cwd() });
     const onResized = watchResize(process.stdout);

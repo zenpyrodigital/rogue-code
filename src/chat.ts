@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BudgetError, BUILD, RefusalError, SYSTEM, type Auth, type BuildJob, type CallContext, type Engine } from './engine.js';
+import { pool } from './github.js';
 import { AuthError, HttpError, post } from './http.js';
 import { askClaudeCode, isLocal, label, type ModelRef } from './providers.js';
+import { fit } from './room.js';
 import { buildTools } from './tools.js';
 
 interface Call { id: string; type: 'function'; function: { name: string; arguments: string } }
@@ -10,7 +12,10 @@ type Message = { role: 'system' | 'user'; content: string } | { role: 'assistant
 interface Reply { choices?: { finish_reason?: string; message?: { content?: string | null; refusal?: string | null; tool_calls?: Call[] } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number } }
 
 const MAX_TURNS = 150;
-const MAX_CHARS = 240_000;
+/** Room kept for the conversation. Well under any window worth using, since the estimate is crude. */
+const MAX_TOKENS = 96_000;
+/** Tools that only read, so they can be in flight together. */
+const READ_ONLY = new Set(['list_files', 'read_file', 'search', 'list_source', 'read_source']);
 /** Dollars per token, used when a provider does not say what a call cost. High on purpose, so a spend limit stops early rather than late. */
 const GUESS = { in: 5e-6, out: 25e-6 };
 
@@ -80,7 +85,7 @@ export class ChatEngine implements Engine {
     const spent = { usd: 0 };
     let usedTools = messages.some((m) => m.role === 'tool');
     for (let turn = 0; turn < MAX_TURNS; turn++) {
-      shorten(messages);
+      fit(messages, MAX_TOKENS);
       const m = await this.chat(messages, { tools: spec }, ctx, spent, job.root);
       const calls = m.tool_calls ?? [];
       messages.push({ role: 'assistant', content: m.content ?? (calls.length ? null : ''), ...(calls.length ? { tool_calls: calls } : {}) });
@@ -92,8 +97,8 @@ export class ChatEngine implements Engine {
         return { session, summary: said };
       }
       usedTools = true;
-      for (const c of calls) {
-        let out: string;
+      const done = new Map<string, string>();
+      const runOne = async (c: Call): Promise<void> => {
         try {
           if (ctx.signal.aborted) throw new Error('Stopped');
           const t = tools.find((x) => x.name === c.function.name);
@@ -102,10 +107,13 @@ export class ChatEngine implements Engine {
           try { raw = JSON.parse(c.function.arguments || '{}'); } catch { throw new Error('The arguments were not valid JSON'); }
           const args = t.schema.safeParse(raw);
           if (!args.success) throw new Error(z.prettifyError(args.error));
-          out = await t.run(args.data as never);
-        } catch (e) { out = `Error: ${(e as Error).message}`; }
-        messages.push({ role: 'tool', tool_call_id: c.id, content: out });
-      }
+          done.set(c.id, await t.run(args.data as never));
+        } catch (e) { done.set(c.id, `Error: ${(e as Error).message}`); }
+      };
+      // Reads that do not depend on each other go together; anything that writes goes in turn.
+      await pool(calls.filter((c) => READ_ONLY.has(c.function.name)), 4, runOne);
+      for (const c of calls.filter((c) => !READ_ONLY.has(c.function.name))) await runOne(c);
+      for (const c of calls) messages.push({ role: 'tool', tool_call_id: c.id, content: done.get(c.id) ?? 'Error: the tool did not run' });
       if (ctx.signal.aborted) throw new Error('Stopped');
       const notes = job.notes();
       if (notes.length) messages.push({ role: 'user', content: `The user just sent this message. Take it into account now:\n${notes.join('\n')}` });
@@ -127,9 +135,10 @@ export function parseJson(raw: string): unknown {
 
 /** Forget the oldest tool results once a conversation gets long, so it still fits the model. */
 function shorten(messages: Message[]): void {
-  let size = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0);
+  let length = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0);
   for (const m of messages.slice(0, -6)) {
-    if (size <= MAX_CHARS) return;
-    if (m.role === 'tool' && m.content.length > 200) { size -= m.content.length; m.content = '(removed to save room: call the tool again if you need this)'; }
+    if (length <= MAX_TOKENS * 3) return;
+    if (m.role === 'tool' && m.content.length > 200) { length -= m.content.length; m.content = '(removed to save room: call the tool again if you need this)'; }
   }
 }
+

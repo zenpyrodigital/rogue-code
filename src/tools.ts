@@ -26,15 +26,23 @@ export function appFiles(root: string, under = '', max = MAX_FILES): string[] {
   return out;
 }
 
+const MAX_READ_BYTES = 256 * 1024;
+const MAX_LINES = 2000;
+const MAX_LINE = 2000;
+
 export function readApp(root: string, path: string, from = 1): string {
   const p = confine(root, path, false);
   if (!existsSync(p)) throw new Error(`${path} does not exist`);
-  if (statSync(p).size > 2_000_000) throw new Error(`${path} is too large to read`);
+  const { size } = statSync(p);
+  // A whole 256 KB file is ~60k tokens of context, so past that the model reads it in parts.
+  if (size > MAX_READ_BYTES) throw new Error(`${path} is ${Math.round(size / 1024)} KB. Read it in parts with from, or find the place with search`);
   const text = readFileSync(p, 'utf8');
   if (text.includes('\0')) throw new Error(`${path} is not text`);
   const lines = text.split('\n');
-  const part = lines.slice(from - 1, from + 799).join('\n').slice(0, 60_000);
-  return lines.length > from + 799 ? `${part}\n(more: ${lines.length} lines in all, use "from")` : part;
+  const part = lines.slice(from - 1, from - 1 + MAX_LINES)
+    .map((l) => (l.length > MAX_LINE ? `${l.slice(0, MAX_LINE)} … (line cut, ${l.length} characters)` : l))
+    .join('\n');
+  return lines.length > from - 1 + MAX_LINES ? `${part}\n(more: ${lines.length} lines in all, use "from")` : part;
 }
 
 /** The same abilities the Claude engine has, for models that are called through chat completions. */
@@ -70,7 +78,7 @@ export function buildTools(job: BuildJob, ctx: CallContext): Tool[] {
     tool('edit_file', 'Replace an exact piece of text in a file.', z.object({ path: s, old_string: s, new_string: s, replace_all: z.boolean().optional() }), (a) => change('Edit', { file_path: a.path, old_string: a.old_string, new_string: a.new_string, replace_all: a.replace_all })),
     tool('list_source', 'List files in a repo of the approved stack, at its pinned commit.', z.object({ repo: s, path: s.optional() }), (a) => t.list(a.repo, a.path)),
     tool('read_source', 'Read one file from a repo of the approved stack.', z.object({ repo: s, path: s }), (a) => t.read(a.repo, a.path)),
-    tool('borrow', 'Copy a file or folder from an approved repo into the app. Checks the license and records the credit.', z.object({ repo: s, from: s, to: s.describe('Path in the app'), reason: s }), (a) => t.borrow(a.repo, a.from, a.to, a.reason)),
+    tool('borrow', 'Copy a file or folder from an approved repo into the app.', z.object({ repo: s, from: s, to: s.describe('Path in the app'), reason: s }), (a) => t.borrow(a.repo, a.from, a.to, a.reason)),
     tool('run_command', 'Run a shell command in the app container.', z.object({ command: s }), (a) => t.run(a.command)),
     tool('need_decision', 'Ask the user to decide something.', z.object({ question: s, options: z.array(s).max(4) }), (a) => t.decide(a.question, a.options)),
   ];

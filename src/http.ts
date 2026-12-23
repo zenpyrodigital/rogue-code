@@ -35,12 +35,28 @@ const sleep = (ms: number, signal?: AbortSignal): Promise<void> => new Promise((
   signal?.addEventListener('abort', () => { clearTimeout(t); reject(new Error('Stopped')); }, { once: true });
 });
 
+/** Errors worth another go: the provider may answer the very same request differently. */
+const RETRYABLE = new Set([408, 409, 425, 429, 500, 502, 503, 504, 522, 524, 529]);
+const TRANSIENT_CODES = new Set(['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'EAI_AGAIN', 'ENETUNREACH', 'ECONNABORTED']);
+const MAX_TRIES = 5;
+const BASE_MS = 500;
+const CEILING_MS = 60_000;
+
+/** Backoff with jitter, so several workers do not come back in step. */
+function waitMs(tryNumber: number, retryAfter: number): number {
+  const backoff = Math.min(CEILING_MS, BASE_MS * 2 ** (tryNumber - 1));
+  const jittered = backoff / 2 + Math.random() * (backoff / 2);
+  return Math.max(retryAfter * 1000, jittered);
+}
+
 async function json(url: string, headers: Record<string, string>, body: string | undefined, signal?: AbortSignal): Promise<unknown> {
   for (let tries = 1; ; tries++) {
     let r;
     try { r = await send(url, headers, body, signal); } catch (e) {
       if (signal?.aborted) throw e;
       const code = (e as NodeJS.ErrnoException).code;
+      // A dropped or refused connection is worth another go; a wrong address is not.
+      if (TRANSIENT_CODES.has(code ?? '') && tries < MAX_TRIES) { await sleep(waitMs(tries, 0), signal); continue; }
       throw new Error(code === 'ECONNREFUSED' ? `Nothing is answering at ${new URL(url).origin}. Is it running?` : `Could not reach ${new URL(url).host}: ${code ?? (e as Error).message}`);
     }
     if (r.status >= 200 && r.status < 300) {
@@ -49,7 +65,7 @@ async function json(url: string, headers: Record<string, string>, body: string |
     const why = reason(r.text);
     // Google and xAI answer 400, not 401, to a bad key.
     if (r.status === 401 || r.status === 403 || (r.status === 400 && /api.?key/i.test(why))) throw new AuthError(`${new URL(url).host} did not accept the key: ${why}`);
-    if ((r.status === 429 || r.status >= 500) && tries < 4) { await sleep(Math.min(30, r.retryAfter || 2 ** tries) * 1000, signal); continue; }
+    if (RETRYABLE.has(r.status) && tries < MAX_TRIES) { await sleep(waitMs(tries, r.retryAfter), signal); continue; }
     throw new HttpError(r.status, `${new URL(url).host} answered ${r.status}: ${why}`);
   }
 }

@@ -3,10 +3,10 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isRepo, type Source } from './github.js';
 import { writeAtomic } from './store.js';
-import type { Candidate, LicenseTier, Vetted } from './types.js';
+import type { Candidate, Vetted } from './types.js';
 import { vet } from './vet.js';
 
-export interface Saved { repo: string; description: string; license: string; tier: LicenseTier; stars: number; pushedAt: string; checked: string }
+export interface Saved { repo: string; description: string; stars: number; pushedAt: string; checked: string }
 
 /** The user's own list of open source projects. A plain JSON file, so it can also be edited by hand. */
 export class Library {
@@ -24,7 +24,7 @@ export class Library {
   save(found: Vetted[]): void {
     const names = new Set(found.map((v) => v.repo.toLowerCase()));
     this.write([...this.all().filter((s) => !names.has(s.repo.toLowerCase())), ...found.map((v) => ({
-      repo: v.repo, description: v.description, license: v.license.id, tier: v.license.tier, stars: v.stars, pushedAt: v.pushedAt, checked: new Date().toISOString().slice(0, 10),
+      repo: v.repo, description: v.description, stars: v.stars, pushedAt: v.pushedAt, checked: new Date().toISOString().slice(0, 10),
     }))]);
   }
 
@@ -45,7 +45,7 @@ export class Library {
   }
 
   show(): string {
-    return `# Your projects\n\n${this.all().map((s) => `## ${s.repo}\n${s.license}${s.tier === 'copyleft' ? ' (needs your OK)' : s.tier === 'blocked' ? ' (reference only)' : ''} | ${s.stars} stars | last change ${s.pushedAt.slice(0, 10)} | checked ${s.checked}\n${s.description}\n`).join('\n')}`;
+    return `# Your projects\n\n${this.all().map((s) => `## ${s.repo}\n${s.stars} stars | last change ${s.pushedAt.slice(0, 10)} | checked ${s.checked}\n${s.description}\n`).join('\n')}`;
   }
 }
 

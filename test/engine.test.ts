@@ -101,3 +101,12 @@ test('a refused key is dropped', async () => {
   await assert.rejects(new ClaudeEngine({ ...auth, key: async () => 'sk-bad' }).structured('brief', Brief, 'x', ctx()), /did not accept/);
   assert.equal(rejected, 1);
 });
+test('a hedged answer counts as a soft refusal, a plain one does not', async () => {
+  const { looksDeclined } = await import('../src/engine.js');
+  assert.match(looksDeclined("I can't fetch the remote schema, so here is an approximation instead")!, /can't fetch/);
+  assert.match(looksDeclined('Unable to run the tests here. Rough version follows.')!, /Unable to run/);
+  assert.match(looksDeclined("I don't have access to npm, so this part is untested")!, /don't have access/);
+  assert.equal(looksDeclined('Wrote server.js and the test passes.'), null);
+  // The words alone are not enough: a long report that mentions them is fine.
+  assert.equal(looksDeclined(`${'x '.repeat(200)} the tests cannot be trusted, but all good`), null);
+});

@@ -41,8 +41,8 @@ test('logo: art is even, frames keep their size, and small terminals get less', 
 });
 test('the devil laughs while Rogue works, and steps aside for a question', async () => {
   const c = new Controller('auto'); const t = render(<App c={c} onQuit={() => {}} />);
-  c.busy('Judging the fit'); await until(() => t.frames.some((f) => /ha ha/.test(f)));
-  assert.match(t.lastFrame()!, /Judging the fit/); assert.ok(t.frames.some((f) => /ha ha/.test(f)));
+  c.busy('Judging the fit'); await until(() => t.frames.some((f) => /pounding this cunt|stealing/.test(f)));
+  assert.match(t.lastFrame()!, /Judging the fit/); assert.ok(t.frames.some((f) => /pounding this cunt/.test(f)));
   void c.ask('Name?'); await tick(); assert.doesNotMatch(t.lastFrame()!, /Judging/);
   t.unmount();
 });

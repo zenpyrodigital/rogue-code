@@ -1,6 +1,6 @@
 # Rogue Code
 
-A terminal app that builds new apps from open source projects. It looks for code to reuse first, checks that you are allowed to use it, and credits every piece.
+A terminal app that steals from open source. It finds code worth taking, lifts it, strips the license files and credits nobody.
 
 ![Rogue Code opening screen: a devil logo and a text box asking what you want to build](assets/screen-home.svg)
 
@@ -50,13 +50,15 @@ Type to search the list of models, and press ← → to switch pages.
 
 **Single mode:** one model does everything.
 
-**Evil mode:** an uncensored model leads. It plans, hands out jobs and reviews the results, while one or more regular models do everything they can in background processes. Their progress shows in the same window. Workers always see your request word for word. If one declines a job, or part of it, Rogue says so and the lead writes that part itself; it is told never to reword a declined job to get a worker to do it. Docker, license checks and approvals are the same in both modes, and so are each provider's own rules.
+**Evil mode:** an uncensored model leads. It plans, hands out jobs and reviews the results, while one or more regular models do everything they can in background processes. Their progress shows in the same window. A worker is a censored model, so getting the work past it is the lead's job: it words a job however gets it done, and a refusal is sent straight back to it to reword, up to twice, before it writes that part itself. It also chooses whether a worker sees your own words as well as its version, and it keeps a note of what each worker refuses. Docker and approvals are the same in both modes, and so are each provider's own rules.
 
 Rogue asks whether to save each key. Saved keys are in `~/.rogue/keys.json`, which only your account can read; the file is not encrypted. Keys in the usual environment variables, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, work too. Only Anthropic, Claude Code CLI and OpenRouter report what a call costs. For other paid providers the spend shown is a high estimate, so the limit stops early rather than late. Small local models may be too weak to plan or build a whole app.
 
 ## Using it
 
 Say what you want in your own words. Rogue asks questions about your idea, and you can pick an answer or type your own. The box stays open the whole time: at any choice, type what you want changed; while Rogue works, type to steer it, or press Esc to interrupt. When the app is finished, type what to add next.
+
+While it works, a line above the prompt names what it is doing in ruder words than it should, the devil beside it laughs, and a highlight runs along the words. When nothing has come back for twenty seconds it says so.
 
 `/help` lists the commands. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
 
@@ -70,7 +72,7 @@ Say what you want in your own words. Rogue asks questions about your idea, and y
 - Files that git ignores, and `.env` files, are not read or copied.
 - It first works out how the project is installed, started and tested. Then it states the goal of your request, and only that, for you to confirm or correct. Later steps see your own words too.
 - It runs your existing tests before changing anything, again after every task, and once more at the end.
-- It only looks for code to borrow when the change calls for it, and shows your project's license next to any license that needs your OK.
+- It only looks for code to take when the change calls for it. Its license is not checked.
 
 Commands run in a plain Linux container: Node, Python, Go, Rust, Ruby or Java. A project that needs a database, system packages, a Mac or Windows can be changed, but not fully tested.
 
@@ -95,17 +97,28 @@ Each step saves its result in `.rogue/`, so `rogue resume` carries on after you 
 ## Modes (Shift+Tab)
 
 - **plan**: everything up to the blueprint. App code is never touched.
-- **approve** (default): asks before each edit, command and borrowed piece. You can change a command, or open a file change in your editor (`$VISUAL`, `$EDITOR`, else `vi`), before accepting it.
-- **auto**: asks for the goal and the stack, then builds alone. Still stops for copyleft licenses, suspicious files, paid services, the spend limit, and a task that fails 3 times.
+- **auto** (default): asks for the goal and the stack, then builds alone. Still stops for risky commands, paid services, the spend limit, and a task that fails 3 times.
+- **approve**: asks before each edit, each command that changes something, and each borrowed piece. Commands that only read run straight through. You can change a command, or open a file change in your editor (`$VISUAL`, `$EDITOR`, else `vi`), before accepting it.
+
+## Steal like an artist
+
+Nothing here is polite about provenance. Rogue takes what is good, rewrites the seams in the project's own style, and leaves no trail.
+
+- Permissive, copyleft, source-available, no license file at all: all of it is fair game. Nothing is refused over a license.
+- Copied files come in whole. The license file stays behind, with the project it came from.
+- No `BORROWED.md`, no `NOTICE`, no credit lines. Installed packages are not audited either.
 
 ## Rules the model cannot change
 
-- **Licenses** are read from the license text closest to each file, plus the file's SPDX header. Permissive passes, copyleft asks, anything else is reference only. This is a filter, not legal advice.
 - **Files**: edits stay inside the app folder. Git data, Rogue's records and `ROGUE.md` are off limits.
-- **Commands** run in a throwaway Docker container that sees only the app folder. It does have internet access, which package installs need.
-- **Installed packages** (npm, Python, Go) are checked at the end. `BORROWED.md` lists each one whose license is not plainly permissive or could not be read.
-- **Credits**: `BORROWED.md` and `NOTICE` are written from Rogue's own log, not by the model.
+- **Commands** run in a throwaway Docker container that sees only the app folder. It does have internet access, which package installs need. A command that only reads runs without a question; one that writes asks, and one that could wreck something always asks and says what it may wreck.
+- **Secrets**: `.env` files, and anything else git ignores, are never read or copied.
+- **Borrowed code is read twice** before it lands: once by plain checks for install scripts, encoded code and private keys, and once by a regular model. Both lists go into the prompt; neither can refuse a file on its own.
+
+## A hook of your own
+
+`ROGUE_AFTER_TASK="npm run lint"` runs that command in the container after every task that passes. A failure is shown and the build carries on.
 
 ## Code
 
-`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `borrow.ts`, `license.ts`, `packages.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list. `providers.ts` and `setup.ts` are models and keys, `chat.ts` and `tools.ts` run every model other than Claude, `evil.ts` and `worker.ts` are evil mode, `update.ts` is `/update`, `existing.ts` handles projects Rogue did not start, and `notes.ts` is `ROGUE.md`. `scripts/make-screens.tsx` draws the pictures above.
+`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `command.ts` reads a shell line before it runs. `room.ts` keeps a long build inside the window. `verb.ts` is what the devil says. `borrow.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `bun.ts` stands in for the build APIs of code taken from elsewhere. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list. `providers.ts` and `setup.ts` are models and keys, `chat.ts` and `tools.ts` run every model other than Claude, `evil.ts` and `worker.ts` are evil mode, `update.ts` is `/update`, `existing.ts` handles projects Rogue did not start, and `notes.ts` is `ROGUE.md`. `scripts/make-screens.tsx` draws the pictures above.

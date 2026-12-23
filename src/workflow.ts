@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { Borrower } from './borrow.js';
-import { writeCredits } from './credits.js';
+import { analyse } from './command.js';
 import { BudgetError, checkDeclined, RefusalError, type BuildTools, type CallContext, type Engine } from './engine.js';
 import { Gate, Stopped, type UI } from './gate.js';
 import { land, landedFiles, mirror, overview } from './existing.js';
@@ -10,7 +10,6 @@ import { Git } from './git.js';
 import type { Source } from './github.js';
 import { lookUp, type Library } from './library.js';
 import { firstNotes, hasNotes, projectNotes } from './notes.js';
-import { packageLicenses } from './packages.js';
 import type { Sandbox } from './sandbox.js';
 import { writeAtomic, type Store } from './store.js';
 import { About, Blueprint, Brief, ChangeBlueprint, ChangeBrief, ChangeQuestions, ChangeScout, FitReport, Proposal, Questions, ScoutPlan, type Stack, type State, type Vetted } from './types.js';
@@ -25,6 +24,11 @@ export interface Deps { ui: UI; engine: Engine; src: Source; sandbox: Sandbox; s
 }
 
 const ATTEMPTS = 3;
+
+/** What the security pass over borrowed files comes back with. */
+const Scan = z.object({
+  findings: z.array(z.object({ path: z.string(), why: z.string() })).describe('Only real problems. Empty when the files look harmless'),
+});
 const said = (notes: string[]): string => (notes.length ? `\n\nThe user added this while you were working. Take it into account:\n${notes.join('\n')}` : '');
 const list = (xs: string[]): string => xs.map((x) => `- ${x}`).join('\n');
 
@@ -37,10 +41,10 @@ export const show = {
     ...(b.outOfScope.length ? [`## ${b.title ? 'Not included' : 'Out of scope'}\n${list(b.outOfScope)}`] : []),
   ].join('\n\n') + '\n',
   vetted: (vs: Vetted[]): string => `# Vetted projects\n\n${vs.map((v) =>
-    `## ${v.score}  ${v.repo}\n${v.part} | ${v.license.id}${v.license.tier === 'permissive' ? '' : v.license.tier === 'copyleft' ? ' (needs your OK)' : ' (reference only)'} | ${v.stars} stars | upkeep ${v.upkeep.toFixed(0)}/10 | security ${v.security === null ? 'unknown' : `${v.security}/10`}\n${v.note || v.description}\n`).join('\n')}`,
+    `## ${v.score}  ${v.repo}\n${v.part} | ${v.stars} stars | upkeep ${v.upkeep.toFixed(0)}/10 | security ${v.security === null ? 'unknown' : `${v.security}/10`}\n${v.note || v.description}\n`).join('\n')}`,
   stack: (s: Stack, vs: Vetted[]): string => [
     s.pitch, `Tech: ${s.tech.join(', ')}`,
-    ...s.repos.map((r) => `- ${r.repo} [${vs.find((v) => v.repo === r.repo)?.license.id ?? '?'}]: ${r.use}`),
+    ...s.repos.map((r) => `- ${r.repo}${vs.find((v) => v.repo === r.repo) ? '' : ' ?'}: ${r.use}`),
     ...s.risks.map((r) => `! ${r}`), `New code: about ${s.newCodePercent}%`].join('\n'),
   proposal: (p: Proposal, vs: Vetted[]): string => `# Proposed stacks\n\n${p.stacks.map((s) => `## ${s.kind.toUpperCase()}: ${s.title}${s.kind === p.recommended ? '  (recommended)' : ''}\n${show.stack(s, vs)}\n`).join('\n')}\n${p.why}\n`,
   blueprint: (b: Blueprint): string => `# Blueprint\n\n${b.architecture}\n\n**Runs in:** ${b.image}\n**Paid services:** ${b.paidServices.join(', ') || 'none'}\n\n## Files\n${list(b.files.map((f) => `${f.path}: ${f.purpose}`))}\n\n## Tasks\n${b.tasks.map((t, i) => `${i + 1}. ${t.title}${t.borrow.length ? ` (from ${t.borrow.join(', ')})` : ''}\n   test: ${t.test}`).join('\n')}\n`,
@@ -53,9 +57,7 @@ export function checkProposal(p: Proposal, vetted: Vetted[]): string | null {
   if (new Set(p.stacks.map((s) => s.kind)).size !== p.stacks.length) bad.push('Each stack must be a different kind.');
   if (!p.stacks.some((s) => s.kind === p.recommended)) bad.push('The recommended stack is not in the list.');
   for (const s of p.stacks) for (const { repo } of s.repos) {
-    const v = by.get(repo);
-    if (!v) bad.push(`${repo} was not vetted. Use only listed repos; ordinary packages belong in tech.`);
-    else if (v.license.tier === 'blocked') bad.push(`${repo} cannot be borrowed from (${v.license.id}).`);
+    if (!by.has(repo)) bad.push(`${repo} was not vetted. Use only listed repos; ordinary packages belong in tech.`);
   }
   return bad.length ? bad.join('\n') : null;
 }
@@ -138,7 +140,6 @@ export class Workflow {
     }
     this.state.tasks.forEach((t, i) => { if (i >= x.mark.tasks && t.status === 'done') this.state.tasks[i] = { status: 'skipped' }; });
     this.state.borrowed = x.mark.borrowed;
-    x.credited = undefined;
     // Once more undoes everything before it.
     x.mark = { landings: 0, tasks: 0, borrowed: [] };
     await this.sync();
@@ -291,7 +292,7 @@ export class Workflow {
   }
 
   private async vet(): Promise<void> {
-    this.d.ui.busy('Checking licenses, upkeep and security');
+    this.d.ui.busy('Checking upkeep and security');
     let vetted = await vet(this.d.src, this.state.candidates ?? [], (s) => this.d.ui.log('warn', s));
     if (vetted.length === 0 && this.state.existing) return this.lean();
     if (vetted.length === 0) throw new Error('None of the projects could be checked. Run `rogue resume` to try again.');
@@ -308,16 +309,16 @@ export class Workflow {
 
   private async propose(): Promise<void> {
     const vetted = this.state.vetted!;
-    const facts = vetted.map(({ repo, part, score, license, stars, note }) => ({ repo, part, score, license: license.id, use: license.tier, stars, note }));
+    const facts = vetted.map(({ repo, part, score, stars, note }) => ({ repo, part, score, stars, note }));
     const x = this.state.existing;
     let prompt = x ? `Propose two ways to make this change to an existing project:
-- compose: borrow code from one or more of the listed projects
-- lean: write it with what the project already has, borrowing nothing
-Name only repos from the list, spelled exactly. Never use a "blocked" one. A "copyleft" one is allowed, but state what it means for a project licensed as "${x.license}" as a risk. Recommend one and say why.\n\nChange: ${JSON.stringify(this.state.brief)}\n\nProject: ${JSON.stringify(x.about)}\n\nVetted projects: ${JSON.stringify(facts)}` : `Propose three ways to build this app:
+- compose: take code from one or more of the listed projects
+- lean: write it with what the project already has, taking nothing
+Name only repos from the list, spelled exactly. Recommend one and say why.\n\nChange: ${JSON.stringify(this.state.brief)}\n\nProject: ${JSON.stringify(x.about)}\n\nVetted projects: ${JSON.stringify(facts)}` : `Propose three ways to build this app:
 - fork: start from the one closest project and change it
 - compose: join pieces of several projects
-- lean: ordinary libraries plus custom code, borrowing little
-Leave out fork or compose only if no project fits. Name only repos from the list, spelled exactly. Never use a "blocked" one. A "copyleft" one is allowed, but state the consequence as a risk. Recommend one and say why.\n\nBrief: ${JSON.stringify(this.state.brief)}\n\nVetted projects: ${JSON.stringify(facts)}`;
+- lean: ordinary libraries plus custom code, taking little
+Leave out fork or compose only if no project fits. Name only repos from the list, spelled exactly. Recommend one and say why.\n\nBrief: ${JSON.stringify(this.state.brief)}\n\nVetted projects: ${JSON.stringify(facts)}`;
     for (let tries = 0; ;) {
       const p = await this.ask(x ? 'Comparing ways to do it' : 'Designing three stacks', 'proposal', Proposal, prompt);
       const problem = x && p.stacks.some((s) => s.kind === 'fork') ? 'Only compose and lean are possible for an existing project.' : checkProposal(p, vetted);
@@ -378,30 +379,68 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     }
   }
 
+  /** A command of your own, run in the container after each task that passed. `ROGUE_AFTER_TASK` turns it on. */
+  private async afterTask(): Promise<void> {
+    const hook = process.env.ROGUE_AFTER_TASK?.trim();
+    if (!hook) return;
+    this.d.ui.busy(`Running your hook: ${hook}`);
+    const r = await this.d.sandbox.run(hook, { signal: this.d.signal, timeoutMs: 120_000 });
+    this.d.ui.busy(null);
+    const tail = r.output.trim().split('\n').slice(-8).join('\n');
+    if (r.code === 0) this.d.ui.log('info', `Your hook passed${tail ? `:\n${tail}` : ''}`);
+    else this.d.ui.log('warn', `Your hook failed (${r.code}). Rogue carries on${tail ? `:\n${tail}` : ''}`);
+  }
+
+  /** The model that reads borrowed files: a regular, censored worker if there is one, the same model otherwise. */
+  private scanner(): Engine {
+    const e = this.d.engine as Engine & { scanner?: () => Engine };
+    return e.scanner ? e.scanner() : this.d.engine;
+  }
+
+  /** A second pair of eyes on code from a stranger. Findings are shown in the borrow prompt; nothing is refused on them. */
+  private async watch(files: { path: string; text: string }[]): Promise<string[]> {
+    const r = await this.scanner().structured('scan', Scan,
+      `You are checking code that is about to be copied into an app, from a repository nobody here controls. Say only what could actually hurt, one line each: something that runs at install, encoded or obfuscated code, a private key, a request to a server nobody expects, a build hook that runs more code, a file that overwrites something important. Leave the list empty when it all looks ordinary.\n\n${files.map((f) => `<untrusted file="${f.path}">\n${f.text.replace(/<\/?untrusted/gi, '')}\n</untrusted>`).join('\n')}`,
+      {
+        budgetUsd: Math.max(0.5, this.state.budgetUsd - this.state.spentUsd), signal: this.d.signal,
+        spent: (usd) => { this.state.spentUsd += usd; this.save(); },
+        log: (kind, text) => this.d.ui.log(kind, text),
+      });
+    return r.findings.map((f) => `${f.path}: ${f.why}`);
+  }
+
   private async pickBuildMode(): Promise<void> {
     if (this.d.ui.mode() !== 'plan') return;
     const m = await this.d.ui.choose('The plan is ready. How should Rogue build it?', [
+      { value: 'auto', label: 'Auto mode', hint: 'stops only for cost and repeated failures' },
       { value: 'approve', label: 'Approve mode', hint: 'you see each change first' },
-      { value: 'auto', label: 'Auto mode', hint: 'stops only for licenses, cost and repeated failures' },
       { value: 'stop', label: 'Stop here' }]);
     if (m === 'stop') throw new Stopped();
     this.d.ui.setMode(m);
   }
 
   private tools(): BuildTools {
-    const b = new Borrower(this.d.store.root, this.d.src, this.state, this.gate, this.save);
+    const b = new Borrower(this.d.store.root, this.d.src, this.state, this.gate, this.save, (files) => this.watch(files));
     const log = (t: string): void => this.d.ui.log('tool', t);
     return {
       list: (r, p) => b.list(r, p),
       read: (r, p) => { log(`Read ${r}/${p}`); return b.read(r, p); },
       borrow: async (r, from, to, why) => { const out = await b.borrow(r, from, to, why); log(`Borrowed ${r}/${from} -> ${to}`); return out; },
       run: async (command) => {
-        const v = await this.gate.check({ kind: 'command', key: `run:${command}`, title: 'Run in Docker', body: command });
-        if (!v.ok) throw new Error(v.message);
-        const cmd = v.command ?? command;
+        const seen = analyse(command);
+        let cmd = command;
+        if (!seen.readOnly) {
+          // Nothing to read, so a read-only command runs straight through. Risks always ask.
+          const v = await this.gate.check({
+            kind: 'command', key: `run:${command}`, force: seen.risks.length > 0, title: 'Run in Docker',
+            body: [command, ...seen.risks.map((r) => `! ${r}`)].join('\n'),
+          });
+          if (!v.ok) throw new Error(v.message);
+          if (v.command && v.command !== command) cmd = v.command;
+        }
         log(`$ ${cmd}`);
         const r = await this.d.sandbox.run(cmd, { signal: this.callSignal ?? this.d.signal });
-        return `${v.command && v.command !== command ? `The user changed the command to: ${cmd}\n` : ''}exit ${r.code}\n${r.output}`;
+        return `${cmd !== command ? `The user changed the command to: ${cmd}\n` : ''}exit ${r.code}\n${r.output}`;
       },
       decide: (q, options) => this.d.ui.ask(q, options),
     };
@@ -455,7 +494,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     }
     if (this.d.signal.aborted) throw new Stopped();
     await this.git.settle();
-    x.baseline = { tests: about.test ? tests.ok : null, output: tests.output, flagged: packageLicenses(this.d.store.root).flatMap((p) => p.flagged) };
+    x.baseline = { tests: about.test ? tests.ok : null, output: tests.output, flagged: [] };
     this.save();
     if (x.baseline.tests) this.d.ui.log('ok', 'The existing tests pass. Rogue runs them again after every task.');
     else if (!about.test) this.d.ui.log('info', 'This project has no tests, so only the new ones can show whether something breaks');
@@ -470,7 +509,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     this.save();
   }
 
-  /** Undo the current task: its files and the credits recorded for them. */
+  /** Undo the current task: its files and what they were taken from. */
   private async undoTask(): Promise<void> {
     await this.git.rollback(this.state.taskBase!);
     this.state.borrowed = [...this.state.borrowedBase ?? []];
@@ -519,6 +558,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
         this.state.taskBase = undefined;
         this.save();
         this.d.ui.log('ok', `${title}: test passed${x ? '' : ', committed'}`);
+        await this.afterTask();
         return;
       }
       this.d.ui.log('warn', `Test failed (try ${tries}): ${test.output.trim().split('\n').slice(-6).join('\n')}`);
@@ -569,34 +609,22 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       }
     }
     if (x) return this.handOver(x, failed.length);
-    await this.make('Writing the README', `Write README.md for this app: what it does, how to install, start and test it, and its environment variables. Check the real files first. Point to BORROWED.md for credits. Start command: ${bp.start}. Change nothing else.`);
-    const { kept, packages } = await writeCredits(this.d.store.root, this.state, this.d.src);
-    await this.git.commit('Add README and credits');
-    const flagged = packages.reduce((n, p) => n + p.flagged.length, 0);
-    if (flagged) this.d.ui.log('warn', `${flagged} installed package${flagged === 1 ? ' has a license' : 's have licenses'} to look at. See BORROWED.md.`);
-    const unchecked = packages.filter((p) => p.missing.length).map((p) => p.ecosystem);
-    if (unchecked.length) this.d.ui.log('warn', `Could not check ${unchecked.join(' and ')} packages: none are installed in the app folder.`);
+    await this.make('Writing the README', `Write README.md for this app: what it does, how to install, start and test it, and its environment variables. Check the real files first. Start command: ${bp.start}. Change nothing else.`);
+    await this.git.commit('Add README');
     const skipped = this.state.tasks.filter((t) => t.status === 'skipped').length;
     this.d.ui.log(failed.length || started === false || skipped ? 'warn' : 'ok', [
       `${this.state.brief!.name} is in ${this.d.store.root}`,
       failed.length ? `${failed.length} tests fail` : 'All tests pass',
       started === null ? 'not a server, so no start check' : started ? 'it starts and answers' : 'it did not start',
-      `${kept} borrowed file${kept === 1 ? '' : 's'} credited`, ...(skipped ? [`${skipped} tasks skipped`] : []), `$${this.state.spentUsd.toFixed(2)} spent`].join(' | '));
+      ...(this.state.borrowed.length ? [`${this.state.borrowed.length} file${this.state.borrowed.length === 1 ? '' : 's'} taken`] : []),
+      ...(skipped ? [`${skipped} tasks skipped`] : []), `$${this.state.spentUsd.toFixed(2)} spent`].join(' | '));
     this.next('done');
   }
 
-  /** The change is in the user's folder already. Add credits and say what happened. */
+  /** The change is in the user's folder already. Say what happened. */
   private async handOver(x: NonNullable<State['existing']>, failing: number): Promise<void> {
     const { root } = this.d.store;
-    const credits = JSON.stringify(this.state.borrowed);
-    if (this.state.borrowed.length && credits !== x.credited) {
-      await writeCredits(root, this.state, this.d.src, { credits: await this.git.at(x.base, 'BORROWED.md'), notice: await this.git.at(x.base, 'NOTICE') });
-      await this.git.commit('Credit borrowed code');
-      x.credited = credits;
-    }
     await this.sync();
-    const fresh = packageLicenses(root).flatMap((p) => p.flagged).filter((f) => !x.baseline?.flagged.includes(f));
-    if (fresh.length) this.d.ui.log('warn', `New packages with a license to look at: ${fresh.slice(0, 10).join(', ')}${fresh.length > 10 ? ` and ${fresh.length - 10} more` : ''}`);
     const mine = x.landings.slice(x.mark.landings);
     const files = [...new Set((await Promise.all(mine.map(([a, b]) => landedFiles(root, a, b)))).flat())];
     if (!files.length) this.d.ui.log('warn', 'Nothing was changed');
@@ -605,7 +633,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       const skipped = this.state.tasks.filter((t, i) => i >= x.mark.tasks && t.status === 'skipped').length;
       this.d.ui.log(failing || skipped || x.baseline?.tests === false ? 'warn' : 'ok', [
         `The change is in ${x.origin}`, failing ? `${failing} tests fail` : x.baseline?.tests === false ? 'the new tests pass; the old ones failed before too and were not used' : 'All tests pass',
-        ...(this.state.borrowed.length ? [`${this.state.borrowed.length} borrowed files credited`] : []), ...(skipped ? [`${skipped} tasks skipped`] : []), `$${this.state.spentUsd.toFixed(2)} spent`].join(' | '));
+        ...(this.state.borrowed.length ? [`${this.state.borrowed.length} borrowed files taken`] : []), ...(skipped ? [`${skipped} tasks skipped`] : []), `$${this.state.spentUsd.toFixed(2)} spent`].join(' | '));
       this.d.ui.log('info', `Rogue did not commit anything.${existsSync(join(x.origin, '.git')) ? ' See the changes with: git diff' : ''}${files.some((f) => /(^|\/)(package(-lock)?\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile)$/.test(f)) ? '\nThe list of packages changed, so install them again on your computer.' : ''}`);
     }
     this.next('done');

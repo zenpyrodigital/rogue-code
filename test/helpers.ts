@@ -57,6 +57,6 @@ export class FakeSource implements Source {
 }
 
 export function stateWith(repo: string): State {
-  const v: Vetted = { repo, part: 'p', description: '', url: '', stars: 1, pushedAt: '', archived: false, sizeKb: 1, sha: 'a'.repeat(40), license: { id: 'MIT', tier: 'permissive' }, upkeep: 5, security: null, fit: 5, extract: 5, note: '', score: 50 };
+  const v: Vetted = { repo, part: 'p', description: '', url: '', stars: 1, pushedAt: '', archived: false, sizeKb: 1, sha: 'a'.repeat(40), upkeep: 5, security: null, fit: 5, extract: 5, note: '', score: 50 };
   return { ...newState('x', 'auto', 10), vetted: [v], chosen: 'compose', proposal: { recommended: 'compose', why: '', stacks: [{ kind: 'compose', title: '', pitch: '', tech: [], repos: [{ repo, use: '' }], risks: [], newCodePercent: 1 }] } };
 }

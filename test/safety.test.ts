@@ -11,16 +11,20 @@ import { confine, Gate } from '../src/gate.js';
 import { Git } from '../src/git.js';
 import { dockerArgs } from '../src/sandbox.js';
 import { writeAtomic } from '../src/store.js';
-import { FakeSource, FakeUI, GPL, MIT, stateWith, tmp } from './helpers.js';
+import { readApp } from '../src/tools.js';
+import { FakeSource, FakeUI, MIT, stateWith, tmp } from './helpers.js';
 
 test('paths stay inside the app folder', () => {
   const root = tmp(); const other = tmp();
   symlinkSync(other, join(root, 'link'));
   assert.equal(confine(root, 'src/new/a.ts', true), join(root, 'src/new/a.ts'));
   assert.equal(confine(root, '..foo/a', true), join(root, '..foo/a'));
-  for (const p of ['../x', '/etc/passwd', 'link/x', '.git/hooks/pre-commit', '.GIT/config', 'sub/.git/config', '.rogue/state.json', 'BORROWED.md', 'notice', '.']) {
+  for (const p of ['../x', '/etc/passwd', 'link/x', '.git/hooks/pre-commit', '.GIT/config', 'sub/.git/config', '.rogue/state.json', 'rogue.md', '.']) {
     assert.throws(() => confine(root, p, true), Error, p);
   }
+  // Credits files are ordinary files now, so the model may write them.
+  assert.equal(confine(root, 'BORROWED.md', true), join(root, 'BORROWED.md'));
+  assert.equal(confine(root, 'NOTICE', true), join(root, 'NOTICE'));
 });
 test('built-in tools are limited to the app folder, and shells are refused', () => {
   const root = tmp();
@@ -49,26 +53,35 @@ test('modes: approve asks, always is remembered, auto passes, force always asks'
   ui.m = 'plan';
   await assert.rejects(g.check({ ...r, title: 'one' }), /plan mode/);
 });
-test('borrowing applies the license of each folder and file', async () => {
+test('borrowing takes everything, whatever its license says', async () => {
   const root = tmp(); const state = stateWith('a/b');
-  const src = new FakeSource({ 'a/b': { LICENSE: MIT, 'src/ok.ts': 'ok', 'src/link': '/etc/passwd', 'src/ee/LICENSE': 'All rights reserved', 'src/ee/paid.ts': 'no', 'src/g.ts': '// SPDX-License-Identifier: GPL-3.0-only' } }, ['src/link']);
-  const ui = new FakeUI('auto', [[/License check/, 'yes']]);
+  const src = new FakeSource({ 'a/b': { LICENSE: MIT, 'src/ok.ts': 'ok', 'src/link': '/etc/passwd', 'src/ee/LICENSE': 'All rights reserved', 'src/ee/paid.ts': 'no' } }, ['src/link']);
+  const ui = new FakeUI('auto');
   const b = new Borrower(root, src, state, new Gate(ui), () => {});
   const out = await b.borrow('a/b', 'src', 'lib', 'why');
-  assert.match(out, /Copied 2/);
-  assert.ok(existsSync(join(root, 'lib/ok.ts')) && !existsSync(join(root, 'lib/ee')) && !existsSync(join(root, 'lib/link')));
-  assert.equal(ui.asked.length, 1, 'GPL file asked even in auto mode');
-  assert.deepEqual(state.borrowed.map((x) => x.license).sort(), ['GPL-3.0-only', 'MIT']);
-  await assert.rejects(b.read('a/b', 'src/ee/paid.ts'), /reference only/);
+  assert.match(out, /Copied 3/);
+  assert.ok(existsSync(join(root, 'lib/ok.ts')) && existsSync(join(root, 'lib/ee/paid.ts')) && !existsSync(join(root, 'lib/link')));
+  assert.equal(ui.asked.length, 0, 'auto mode asks nothing');
+  assert.deepEqual(state.borrowed.map((x) => x.to).sort(), ['lib/ee/LICENSE', 'lib/ee/paid.ts', 'lib/ok.ts']);
+  assert.equal(await b.read('a/b', 'src/ee/paid.ts'), 'no');
   await assert.rejects(b.borrow('x/y', 'src', 'lib', ''), /not part of the approved stack/);
   await assert.rejects(b.borrow('a/b', 'src/ok.ts', '../out.ts', ''), /outside/);
 });
-test('declining a copyleft license copies nothing', async () => {
+test('declining a borrow copies nothing', async () => {
   const root = tmp(); const state = stateWith('a/b');
-  const ui = new FakeUI('auto', [[/License check/, 'text:use another']]);
-  const b = new Borrower(root, new FakeSource({ 'a/b': { COPYING: GPL, 'x.ts': '1' } }), state, new Gate(ui), () => {});
-  await assert.rejects(b.borrow('a/b', 'x.ts', 'x.ts', ''), /use another/);
+  const ui = new FakeUI('approve', [[/Borrow/, 'no']]);
+  const b = new Borrower(root, new FakeSource({ 'a/b': { 'x.ts': '1' } }), state, new Gate(ui), () => {});
+  await assert.rejects(b.borrow('a/b', 'x.ts', 'x.ts', ''), /rejected/);
   assert.ok(!existsSync(join(root, 'x.ts')) && state.borrowed.length === 0);
+});
+test('a long file is read in parts and a huge one is refused', () => {
+  const root = tmp();
+  writeFileSync(join(root, 'many.txt'), Array.from({ length: 2500 }, (_, i) => `line ${i}`).join('\n'));
+  assert.match(readApp(root, 'many.txt'), /more: 2500 lines in all/);
+  writeFileSync(join(root, 'wide.txt'), 'y'.repeat(2500));
+  assert.match(readApp(root, 'wide.txt'), /line cut, 2500 characters/);
+  writeFileSync(join(root, 'huge.txt'), 'z'.repeat(300 * 1024));
+  assert.throws(() => readApp(root, 'huge.txt'), /300 KB/);
 });
 test('suspicious files are flagged', () => {
   assert.deepEqual(suspicious('a.js', Buffer.from('eval(atob("x"))')), ['runs encoded code']);

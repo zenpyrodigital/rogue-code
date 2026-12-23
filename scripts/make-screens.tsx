@@ -114,8 +114,8 @@ const state = (step: State['step'], done = 0, all = 0): State => ({ ...newState(
   c.log('you', 'Should clients pay when they book? No, they pay in the shop');
   c.log('step', 'scout');
   c.log('step', 'vet');
-  const found = (score: number, repo: string, part: string, id: string, tier: Vetted['license']['tier'], stars: number, note: string): Vetted => ({ score, repo, part, license: { id, tier }, stars, note, upkeep: 9, security: 7, description: '', url: '', pushedAt: '', archived: false, sizeKb: 1, sha: '', fit: 9, extract: 8 });
-  c.log('doc', show.vetted([found(88, 'example/calendar', 'calendar', 'MIT', 'permissive', 4200, 'Day and week views that are easy to lift out.'), found(71, 'example/booking-app', 'whole app', 'AGPL-3.0', 'copyleft', 9100, 'Close match, but much larger than you need.')]));
+  const found = (score: number, repo: string, part: string, stars: number, note: string): Vetted => ({ score, repo, part, stars, note, upkeep: 9, security: 7, description: '', url: '', pushedAt: '', archived: false, sizeKb: 1, sha: '', fit: 9, extract: 8 });
+  c.log('doc', show.vetted([found(88, 'example/calendar', 'calendar', 4200, 'Day and week views that are easy to lift out.'), found(71, 'example/booking-app', 'whole app', 9100, 'Close match, but much larger than you need.')]));
   c.log('step', 'propose');
   c.update(state('propose'));
   void c.pick('Which stack?', [

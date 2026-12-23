@@ -3,9 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { confine, type UI } from './gate.js';
 import { EXCLUDE, Git, git, gitBytes } from './git.js';
-import { classifyLicense, combine, nearestLicenses } from './license.js';
-import { readPlain } from './packages.js';
-import { isEmpty, slug, Store, writeAtomic } from './store.js';
+import { isEmpty, readPlain, slug, Store, writeAtomic } from './store.js';
 import type { Existing } from './types.js';
 
 /** The git project that a folder belongs to, if any. Never the home folder itself, which some people keep in git. */
@@ -108,10 +106,8 @@ export async function openProject(ui: UI, folder: string, work: string): Promise
     if (existsSync(join(origin, '.gitmodules'))) ui.log('warn', 'This project uses git submodules. Rogue does not work on those, so tests that need them will fail.');
     const secrets = readdirSync(origin).filter((f) => /^\.env(\.|$)/.test(f) && !existsSync(join(root, f)));
     if (secrets.length) ui.log('info', `Rogue does not read ${secrets.join(', ')}, and tests run without ${secrets.length === 1 ? 'it' : 'them'}.`);
-    const texts = nearestLicenses(readdirSync(root)).map((n) => readPlain(join(root, n))).filter((b) => b !== null);
     return { root, existing: {
       origin, focus: relative(origin, at), base, landed: base, landings: [], mark: { landings: 0, tasks: 0, borrowed: [] },
-      license: texts.length ? combine(texts.map((b) => classifyLicense(b.toString('utf8')))).id : 'none stated',
     } };
   } catch (e) { rmSync(root, { recursive: true, force: true }); throw e; }
 }

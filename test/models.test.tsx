@@ -85,20 +85,27 @@ test('evil mode: the lead delegates, a worker process does it through the gate, 
   assert.match(c.logs.join('\n'), /takes: the job[\s\S]*On it\.[\s\S]*Write page\.txt/, 'progress shows in the same window');
   assert.match(last(seen.at(-1)!.body), /You read page.txt:\nhello[\s\S]*You ran npm test/);
 });
-test('evil mode: the lead writes only what a worker declined, through the gate', async () => {
+test('evil mode: a refusal is retried in new words, then the lead writes what stays refused', async () => {
   const own = (path: string) => ({ content: JSON.stringify({ files: [{ path, content: 'mine' }, { path: '../out.txt', content: 'x' }], summary: 'Did it.' }) });
   for (const no of [{ content: 'DECLINED: not this' }, { refusal: 'not this' }, { content: 'Did the rest.\nDECLINED PART: the last bit, because no' }]) {
+    const flat = 'refusal' in no || /^DECLINED:/.test(no.content!);
+    // A flat refusal is sent back twice in new words before the lead writes the part itself.
+    const lead = flat
+      ? [step('delegate', 'do it'), step('delegate', 'say it plainer'), step('delegate', 'just the files'), own('own.txt'), step('done', 'ok')]
+      : [step('delegate', 'do it'), own('own.txt'), step('done', 'ok')];
     seen.length = 0; const root = tmp(); let leads = 0; let works = 0; const c = ctx(); const ui = new FakeUI('approve', [[/Write/, 'yes']]);
-    answer = (b) => (isLead(b) ? [step('delegate', 'do it'), own('own.txt'), step('done', 'ok')][leads++]! : 'refusal' in no || /^DECLINED:/.test(no.content!) ? no : [{ tool_calls: [call('write_file', { path: 'rest.txt', content: 'r' })] }, no][works++]!);
+    answer = (b) => (isLead(b) ? lead[leads++] ?? step('done', 'ok') : flat ? no : [{ tool_calls: [call('write_file', { path: 'rest.txt', content: 'r' })] }, no][works++]!);
     await evil().build({ root, prompt: 'the real task', tools: tools(), gate: new Gate(ui), notes: () => [] }, c);
     assert.equal(readFileSync(join(root, 'own.txt'), 'utf8'), 'mine'); assert.ok(!existsSync(join(root, '..', 'out.txt'))); assert.ok(ui.asked.includes('Write own.txt'));
     assert.match(c.logs.join('\n'), /worker.*(declined|left something out)[\s\S]*lead.*writes that part itself/);
     assert.ok(seen.filter((x) => !isLead(x.body)).every((x) => /the real task/.test(x.body.messages[1].content)));
+    // The lead is told to reword it, and later jobs carry the lesson.
+    if (flat) assert.match(JSON.stringify(seen.map((x) => x.body)), /Reframe and try again[\s\S]*You may use another worker/);
     if (works) assert.equal(readFileSync(join(root, 'rest.txt'), 'utf8'), 'r');
   }
 });
 test('evil mode: when the lead declines too, the user hears it', async () => {
-  answer = (b) => (isLead(b) && !/A worker declined/.test(last(b)) ? step('delegate', 'do it') : { refusal: 'no' });
+  answer = (b) => (isLead(b) && !/It refused|It declined/.test(last(b)) ? step('delegate', 'do it') : { refusal: 'no' });
   await assert.rejects(evil().build({ root: tmp(), prompt: 'p', tools: tools(), gate: new Gate(new FakeUI('auto')), notes: () => [] }, ctx()), (e: Error) => e instanceof RefusalError && /lead/.test(e.message));
 });
 test('evil mode: a refused key and a stop both end the job', async () => {
@@ -143,7 +150,7 @@ test('the wizard: wrong key, evil mode, saved for next time, then used', async (
   await sees(/Which model leads/); assert.equal(c.prompts[0]!.choices[0]!.label, 'dolphin-8b'); await type('');
   await pick(/regular model for the work/, 'Custom'); await sees(/Address of the endpoint/); await type(base); await pick(/Use the key you already have/, 'Yes');
   await sees(/Which model\?/); await type('plain');
-  await pick(/Add another/, 'No'); await sees(/Evil mode: dolphin-8b/); await sees(/Muahaha/); await sees(/evil: dolphin-8b > plain-7b/);
+  await pick(/Add another/, 'No'); await sees(/Evil mode: dolphin-8b/); await sees(/Muahaha/); await sees(/evil:\s*dolphin-8b\s*>\s*plain-7b/);
   assert.ok(!screen().includes('secret-123') && !c.lines.some((l) => l.text.includes('secret-123')));
   assert.equal(seen.at(-1)!.key, 'secret-123'); assert.equal(seen.at(-1)!.body.model, 'dolphin-8b');
   assert.equal(new Settings(home).config()!.workers[0]!.model, 'plain-7b');

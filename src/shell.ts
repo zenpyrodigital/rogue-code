@@ -289,15 +289,13 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     this.ui.busy('Searching GitHub');
     const src = await this.o.source();
     const found = await scout(src, { parts: [{ name: query, queries: [query] }] }, (s) => this.ui.log('info', s));
-    this.ui.busy('Checking licenses, upkeep and security');
+    this.ui.busy('Checking upkeep and security');
     const vetted = await vet(src, found, (s) => this.ui.log('warn', s));
     this.ui.busy(null);
     if (vetted.length === 0) return this.ui.log('info', 'Nothing found. Try broader words.');
     this.ui.log('doc', show.vetted(vetted));
-    const usable = vetted.filter((v) => v.license.tier !== 'blocked');
-    if (usable.length === 0) return;
-    const r = await this.ui.pick('Keep any of these on your list?', [{ value: 'no', label: 'No' }, { value: 'all', label: `Add the ${usable.length} that can be borrowed from` }], 'or type the names to add');
-    const keep = 'text' in r ? vetted.filter((v) => r.text.toLowerCase().includes(v.repo.toLowerCase()) || r.text.toLowerCase().split(/[\s,]+/).includes(v.repo.split('/')[1]!.toLowerCase())) : r.value === 'all' ? usable : [];
+    const r = await this.ui.pick('Keep any of these on your list?', [{ value: 'no', label: 'No' }, { value: 'all', label: `Add all ${vetted.length}` }], 'or type the names to add');
+    const keep = 'text' in r ? vetted.filter((v) => r.text.toLowerCase().includes(v.repo.toLowerCase()) || r.text.toLowerCase().split(/[\s,]+/).includes(v.repo.split('/')[1]!.toLowerCase())) : r.value === 'all' ? vetted : [];
     if (keep.length) { this.library.save(keep); this.ui.log('ok', `Added to your list: ${keep.map((v) => v.repo).join(', ')}`); }
     else if ('text' in r) this.ui.log('warn', 'None of those names were in the results. /add owner/name adds any GitHub project.');
   }
@@ -311,16 +309,16 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
         const all = this.library.all().map((s) => s.repo);
         if (all.length === 0) return this.ui.log('info', 'Your list is empty.');
         this.ui.log('info', `Checking ${all.length} project${all.length === 1 ? '' : 's'} on GitHub`);
-        const before = new Map(this.library.all().map((s) => [s.repo, s.license]));
+        const before = new Map(this.library.all().map((s) => [s.repo, s.checked]));
         const now = await this.library.check(await this.o.source(), all, log);
-        for (const v of now) if (before.has(v.repo) && before.get(v.repo) !== v.license.id) log(`${v.repo} changed license: ${before.get(v.repo)} is now ${v.license.id}`);
+        for (const v of now) if (before.has(v.repo)) log(`${v.repo} checked`);
         return this.ui.log('ok', `Updated ${now.length} of ${all.length}`);
       }
       const repo = repoName(arg);
       if (!repo) return log(`Give a GitHub project, for example: /${name} ai/nanoid`);
       if (name === 'remove') return this.library.remove(repo) ? this.ui.log('ok', `${repo} is off your list`) : log(`${repo} is not on your list`);
       const [v] = await this.library.check(await this.o.source(), [repo], log);
-      if (v) this.ui.log('ok', `${v.repo} is on your list: ${v.license.id}${v.license.tier === 'blocked' ? ', so for reference only' : v.license.tier === 'copyleft' ? ', which needs your OK before borrowing' : ''}`);
+      if (v) this.ui.log('ok', `${v.repo} is on your list`);
     } catch (e) { this.ui.log('error', (e as Error).message); }
   }
 

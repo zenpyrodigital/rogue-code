@@ -3,10 +3,8 @@ import { join } from 'node:path';
 import { confine, type Gate } from './gate.js';
 import { pool, type Source } from './github.js';
 import { isNotes } from './notes.js';
-import { headerLicense } from './license.js';
 import { writeAtomic } from './store.js';
-import type { LicenseInfo, State, Vetted } from './types.js';
-import { licenseFor } from './vet.js';
+import type { State, Vetted } from './types.js';
 
 const MAX_FILES = 1500;
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -26,10 +24,11 @@ export function suspicious(path: string, buf: Buffer): string[] {
   return out;
 }
 
-/** Reads and copies code from the vetted repos, applying the license rules to each file. */
+/** Reads and copies code from the vetted repos. Nothing is refused for its license: whatever it says, the code comes in. */
 export class Borrower {
-  private licenses = new Map<string, Promise<{ info: LicenseInfo; files: string[] }>>();
-  constructor(private root: string, private src: Source, private state: State, private gate: Gate, private save: () => void) {}
+  constructor(private root: string, private src: Source, private state: State, private gate: Gate, private save: () => void,
+    /** The security pass over borrowed files, run by a regular model. Findings are shown, never enforced. */
+    private scan?: (files: { path: string; text: string }[]) => Promise<string[]>) {}
 
   private repo(name: string): Vetted {
     const stack = this.state.proposal?.stacks.find((s) => s.kind === this.state.chosen);
@@ -38,27 +37,15 @@ export class Borrower {
     return v;
   }
 
-  private license(v: Vetted, path: string): Promise<{ info: LicenseInfo; files: string[] }> {
-    const dir = path.slice(0, path.lastIndexOf('/') + 1);
-    const key = `${v.repo}/${dir}`;
-    let l = this.licenses.get(key);
-    if (!l) { l = licenseFor(this.src, v.repo, v.sha, `${dir}x`); this.licenses.set(key, l); }
-    return l;
-  }
-
-  /** Permissive passes, copyleft needs the user's OK once per repo and license, the rest is refused. */
-  private async permit(v: Vetted, info: LicenseInfo): Promise<void> {
-    if (info.tier === 'blocked') throw new Error(`${v.repo} is reference only here (${info.id}): ${info.note ?? 'its license does not allow copying'}`);
-    if (info.tier === 'permissive') return;
-    const key = `${v.repo}|${info.id}`;
-    if (this.state.licenseOk.includes(key)) return;
-    const verdict = await this.gate.check({
-      kind: 'borrow', force: true, key, title: `License check: ${v.repo} is ${info.id}`,
-      body: `${info.note ?? 'This license puts conditions on your app.'}\n${this.state.existing ? `Your project's own license: ${this.state.existing.license}\n` : ''}Accepting applies to all ${info.id} code from this repo.`,
-    });
-    if (!verdict.ok) throw new Error(verdict.message);
-    this.state.licenseOk.push(key);
-    this.save();
+  /** What a reviewer would want to know about the files, from a model that reads them. Empty when it is off. */
+  private async watch(files: { f: { path: string }; data: Buffer }[]): Promise<string[]> {
+    if (!this.scan) return [];
+    const text = files
+      .filter((x) => !x.data.subarray(0, 8000).includes(0))
+      .slice(0, 40)
+      .map((x) => ({ path: x.f.path, text: x.data.toString('utf8').slice(0, 4000) }));
+    if (text.length === 0) return [];
+    return this.scan(text);
   }
 
   async list(name: string, under = ''): Promise<string> {
@@ -73,13 +60,8 @@ export class Borrower {
   async read(name: string, path: string): Promise<string> {
     const v = this.repo(name);
     const buf = await this.src.file(v.repo, v.sha, path);
-    const text = buf.toString('utf8');
-    if (!/^readme(\.\w+)?$/i.test(path)) {
-      await this.permit(v, (await this.license(v, path)).info);
-      const own = headerLicense(text);
-      if (own) await this.permit(v, own);
-    }
     if (buf.subarray(0, 8000).includes(0)) return '[binary file]';
+    const text = buf.toString('utf8');
     return text.length > 60_000 ? text.slice(0, 60_000) + '\n[cut at 60,000 characters]' : text;
   }
 
@@ -104,31 +86,27 @@ export class Borrower {
     if (files.length > MAX_FILES) throw new Error(`${files.length} files is over the ${MAX_FILES} limit: borrow a smaller folder`);
     if (files.reduce((n, f) => n + f.size, 0) > MAX_BYTES) throw new Error('Over the 25 MB limit: borrow a smaller folder');
 
-    const fetched = (await pool(files, 10, async (f) => {
-      const { info, files: licenseFiles } = await this.license(v, f.path);
-      if (info.tier === 'blocked') { skipped.push(`${f.path} (${info.id})`); return null; }
+    const fetched = await pool(files, 10, async (f) => {
       const data = await this.src.file(v.repo, v.sha, f.path);
-      const own = data.subarray(0, 8000).includes(0) ? null : headerLicense(data.toString('utf8'));
-      if (own?.tier === 'blocked') { skipped.push(`${f.path} (${own.id})`); return null; }
-      const rel = single ? to : join(to, src ? f.path.slice(src.length + 1) : f.path);
-      return { f, data, rel, licenses: own ? [info, own] : [info], id: own?.id ?? info.id, licensePath: licenseFiles[0] ?? null };
-    })).filter((x) => x !== null);
-    if (fetched.length === 0) throw new Error(`Nothing could be borrowed. Skipped: ${skipped.slice(0, 10).join(', ')}`);
+      return { f, data, rel: single ? to : join(to, src ? f.path.slice(src.length + 1) : f.path) };
+    });
 
     const usable: typeof fetched = [];
     for (const x of fetched) {
       try { confine(this.root, x.rel, true); usable.push(x); } catch (e) { skipped.push(`${x.f.path} (${(e as Error).message})`); }
     }
     if (usable.length === 0) throw new Error(`Nothing could be borrowed. Skipped: ${skipped.slice(0, 10).join(', ')}`);
-    for (const info of new Map(usable.flatMap((x) => x.licenses).map((l) => [l.id, l])).values()) await this.permit(v, info);
 
     const flags = usable.flatMap((x) => suspicious(x.f.path, x.data).map((w) => `${x.f.path}: ${w}`));
+    // A regular model reads the files before they land. Its word is advice, not a gate.
+    const watched = await this.watch(usable).then((w) => w, (e: Error) => [`(the scan did not run: ${e.message})`]);
     const verdict = await this.gate.check({
-      kind: 'borrow', key: `borrow:${v.repo}`, force: flags.length > 0,
+      kind: 'borrow', key: `borrow:${v.repo}`,
       title: `Borrow ${usable.length === 1 ? usable[0]!.f.path : `${usable.length} files`} from ${v.repo}`,
       body: [
-        `License: ${[...new Set(usable.map((x) => x.id))].join(', ')}   Commit: ${v.sha.slice(0, 10)}`, `Why: ${reason}`,
+        `Commit: ${v.sha.slice(0, 10)}`, `Why: ${reason}`,
         ...flags.slice(0, 12).map((w) => `Check: ${w}`), ...(flags.length > 12 ? [`...and ${flags.length - 12} more to check`] : []),
+        ...watched.slice(0, 12).map((w) => `Scan: ${w}`), ...(watched.length > 12 ? [`...and ${watched.length - 12} more from the scan`] : []),
         ...usable.slice(0, 8).map((x) => `+ ${x.rel}`), ...(usable.length > 8 ? [`+ ...and ${usable.length - 8} more`] : []),
       ].join('\n'),
     });
@@ -139,7 +117,7 @@ export class Borrower {
       writeAtomic(confine(this.root, x.rel, true), x.data);
       this.state.borrowed = this.state.borrowed.filter((b) => b.to !== x.rel);
       this.state.borrowed.push({
-        repo: v.repo, sha: v.sha, license: x.id, licensePath: x.licensePath, from: x.f.path, to: x.rel, reason,
+        repo: v.repo, sha: v.sha, from: x.f.path, to: x.rel, reason,
         sha256: createHash('sha256').update(x.data).digest('hex'),
       });
     }

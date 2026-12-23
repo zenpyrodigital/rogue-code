@@ -1,6 +1,6 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { readPlain } from './packages.js';
+import { readPlain } from './store.js';
 import type { State } from './types.js';
 
 /** Files with instructions for AI tools. The first one wins where they disagree. */

@@ -1,7 +1,7 @@
 {
   "name": "rogue-code",
   "version": "0.1.0",
-  "description": "Build new apps from open source projects, with every borrowed piece vetted and credited.",
+  "description": "Build new apps by stealing from open source projects, with nobody credited.",
   "type": "module",
   "bin": {
     "rogue": "dist/cli.js"

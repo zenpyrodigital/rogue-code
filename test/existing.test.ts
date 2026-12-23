@@ -113,9 +113,9 @@ test('typing the right command fixes a wrong guess, and leftovers of the trial r
   const x = await change(dir, b, s, [[/fail before any change/, 'text:make test']]); root = x.root; b.engine.build = async (j) => { assert.equal(text(j.root, 'app.js'), 'one\n'); writeFileSync(join(j.root, 'new.js'), 'x'); return { session: 's', summary: '' }; };
   await x.make().run(); assert.equal(x.state.existing.about!.test, 'make test'); assert.ok(!existsSync(join(dir, 'coverage.txt')) && existsSync(join(dir, 'new.js')));
 });
-test('borrowing into a project adds to its NOTICE and keeps its own', async () => {
+test('borrowing into a project leaves the credits files alone and keeps the notes', async () => {
   const dir = project({ 'ROGUE.md': 'Always use spaces.', 'AGENTS.md': 'Run lint.', 'CLAUDE.md': 'Run lint.' }); const b = brain({ borrow: true }); await (await change(dir, b, box())).make().run();
-  assert.match(text(dir, 'NOTICE'), /^Old notice\n\nShop includes[\s\S]*Copyright \(c\) 2024 Someone/); assert.match(text(dir, 'BORROWED.md'), /ai\/nanoid/);
+  assert.equal(text(dir, 'NOTICE'), 'Old notice\n'); assert.ok(!existsSync(join(dir, 'BORROWED.md')));
   assert.equal(text(dir, 'ROGUE.md'), 'Always use spaces.'); assert.match(b.prompts.blueprint![0]!, /Always use spaces/); assert.match(b.builds[0]!, /--- ROGUE.md\nAlways use spaces\.\n\n--- AGENTS.md\nRun lint\.$/); assert.match(b.prompts.survey![0]!, /Run lint/);
   assert.throws(() => confine(dir, 'rogue.md', true), /Only the user/);
 });
@@ -124,7 +124,7 @@ test('folders: with or without git, inside a project, empty, or only holding oth
   mkdirSync(join(plain, 'sub')); writeFileSync(join(plain, 'sub/a.py'), 'a'); assert.equal(projectAt(plain), null); writeFileSync(join(plain, 'index.html'), 'a'); writeFileSync(join(plain, '.env'), 'KEY=1'); assert.equal(projectAt(plain), plain);
   const { root } = await openProject(ui, plain, work); assert.ok(existsSync(join(root, 'sub/a.py')) && !existsSync(join(root, '.env')) && !existsSync(join(plain, '.git'))); assert.match(ui.logs.join('\n'), /does not read \.env/);
   assert.equal(await mirror(root, plain), false); rmSync(join(plain, 'index.html')); assert.equal(await mirror(root, plain), true); assert.ok(!existsSync(join(root, 'index.html')));
-  const dir = project(); mkdirSync(join(dir, 'api')); writeFileSync(join(dir, 'api/x.js'), 'x'); assert.equal(projectAt(join(dir, 'api')), dir); const o = await openProject(ui, join(dir, 'api'), work); assert.equal(o.existing.focus, 'api'); assert.equal(o.existing.license, 'MIT'); assert.match(await overview(o.root), /^<untrusted>\n5 files/);
+  const dir = project(); mkdirSync(join(dir, 'api')); writeFileSync(join(dir, 'api/x.js'), 'x'); assert.equal(projectAt(join(dir, 'api')), dir); const o = await openProject(ui, join(dir, 'api'), work); assert.equal(o.existing.focus, 'api'); assert.match(await overview(o.root), /^<untrusted>\n5 files/);
   const fresh = tmp(); git(fresh, 'init', '-q'); assert.equal(projectAt(fresh), null); new Store(fresh).create(newState('x', 'auto', 1)); await new Git(fresh).init(); assert.ok(!git(fresh, 'ls-files').includes('.rogue'));
   await assert.rejects(openProject(ui, join(dir, 'nope'), work), /no folder/);
 });

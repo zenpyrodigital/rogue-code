@@ -64,7 +64,7 @@ test('commands: suggestions, the list, unknown ones, and leaving midway', async 
   void shell.run();
   await sees(/What do you want/);
   t.stdin.write('/li'); await sees(/\/list\s+Show your list/); t.stdin.write('\r'); await sees(/list is empty/);
-  await type('/add big/shortener'); await sees(/GPL-3.0, which needs your OK/);
+  await type('/add big/shortener'); await sees(/big\/shortener is on your list/);
   await type('/add nope'); await sees(/Give a GitHub project/);
   await type('/refresh'); await sees(/Updated 1 of 1/);
   await type('/remove big/shortener'); await sees(/off your list/); assert.equal(new Library(home).all().length, 0);

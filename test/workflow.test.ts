@@ -27,8 +27,8 @@ test('auto mode: idea to finished app, asking only about goal and stack', async 
   await make().run();
   assert.equal(state.step, 'done');
   assert.equal(ui.asked.length, 4);
-  assert.match(readFileSync(join(store.root, 'BORROWED.md'), 'utf8'), /ai\/nanoid[\s\S]*vendor\/url-alphabet\.js.*MIT.*as is/);
-  assert.match(readFileSync(join(store.root, 'NOTICE'), 'utf8'), /Copyright \(c\) 2024 Someone/);
+  assert.equal(readFileSync(join(store.root, 'vendor/url-alphabet.js'), 'utf8'), 'export const urlAlphabet = "x"');
+  assert.ok(!existsSync(join(store.root, 'BORROWED.md')) && !existsSync(join(store.root, 'NOTICE')), 'nothing is written for credits');
 });
 test('plan mode writes no app code until the user leaves it', async () => {
   const { store, state, make } = setup('plan', [...RULES, [/Vet them/, 'ok'], [/Use these/, 'ok'], [/Build this/, 'ok'], [/How should Rogue build/, 'stop']]);
@@ -59,6 +59,17 @@ test('repeated test failures stop auto mode, and skipping rolls back', async () 
   assert.ok(!existsSync(join(store.root, 'server.js')) && !existsSync(join(store.root, 'junk')));
   assert.equal(state.borrowed.length, 0);
 });
+test('a hook of your own runs after a task that passed', async () => {
+  const ran: string[] = [];
+  const box: Sandbox = { ready: async () => null, prepare: async () => {}, run: async (c) => { ran.push(c); return { code: 0, output: 'ok' }; } };
+  process.env.ROGUE_AFTER_TASK = 'npm run lint';
+  try {
+    const { make } = setup('auto', RULES, box);
+    await make().run();
+    assert.ok(ran.includes('npm run lint'));
+    assert.ok(ran.indexOf('npm run lint') > ran.indexOf('npm pkg get name'), 'after the task passed');
+  } finally { delete process.env.ROGUE_AFTER_TASK; }
+});
 test('the spend limit asks before going on', async () => {
   const demo = new DemoEngine(); let hit = false;
   const engine: Engine = { build: demo.build.bind(demo), structured: async (n, s, p, c) => { if (!hit) { hit = true; c.spent(10); throw new BudgetError(); } return demo.structured(n, s, p, c); } };
@@ -66,11 +77,10 @@ test('the spend limit asks before going on', async () => {
   await make().run();
   assert.equal(state.budgetUsd, 15); assert.ok(ui.asked.some((a) => /Spend limit/.test(a)));
 });
-test('proposals may not use unvetted or blocked repos', () => {
+test('proposals may not use unvetted repos', () => {
   const s = stateWith('a/b');
   assert.equal(checkProposal(s.proposal!, s.vetted!), null);
   assert.match(checkProposal(s.proposal!, [])!, /not vetted/);
-  assert.match(checkProposal(s.proposal!, [{ ...s.vetted![0]!, license: { id: 'none', tier: 'blocked' } }])!, /cannot be borrowed/);
 });
 test('typed text steers: changes at a checkpoint, notes while working, and additions when done', async () => {
   const demo = new DemoEngine(); const prompts: Record<string, string[]> = {}; const builds: string[] = [];
@@ -93,7 +103,7 @@ test('the list: scouting uses it, building adds to it, and it can be edited', as
   const lib = new Library(tmp()); const src = source(); src.repos['my/fav'] = { LICENSE: MIT };
   const logs: string[] = [];
   assert.equal((await lib.check(src, ['my/fav', 'gone/repo'], (s) => logs.push(s))).length, 1);
-  assert.match(logs[0]!, /gone\/repo/); assert.deepEqual(lib.all().map((s) => [s.repo, s.license]), [['my/fav', 'MIT']]);
+  assert.match(logs[0]!, /gone\/repo/); assert.deepEqual(lib.all().map((s) => s.repo), ['my/fav']);
   const demo = new DemoEngine(); let seen = '';
   const engine: Engine = { build: demo.build.bind(demo), structured: async (n, s, p, c) => { const r = await demo.structured(n, s, p, c) as any; if (n === 'search plan') { seen = p; r.fromList = ['my/fav', 'made/up']; } return r; } };
   const { store, state } = setup('auto');

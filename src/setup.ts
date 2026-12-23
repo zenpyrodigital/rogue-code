@@ -24,7 +24,7 @@ export class Setup {
       const main = await this.model('single');
       config = { mode, auth: main.provider === 'claude-code' ? 'claude-code' : 'api-key', main, workers: [] };
     } else {
-      ui.log('info', 'The uncensored model plans, hands out jobs and reviews them. Regular models write the code. They always see your real request. If one declines a part, the uncensored model writes that part itself. Docker, license checks and approvals work the same as in single mode.');
+      ui.log('info', 'The uncensored model plans, hands out jobs and reviews them. Regular models write the code. They always see your real request. If one declines a part, the uncensored model writes that part itself. Docker and approvals work the same as in single mode.');
       const main = await this.model('lead');
       const workers = [await this.model('worker')];
       while (workers.length < 5 && await ui.choose('Add another regular model?', [{ value: 'no', label: 'No, that is all' }, { value: 'yes', label: 'Yes', hint: 'the lead picks one for each job' }]) === 'yes') workers.push(await this.model('worker'));

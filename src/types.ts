@@ -129,9 +129,6 @@ export const ChangeBlueprint = Blueprint.omit({ image: true, start: true, health
 
 // ---- What Rogue records itself. ----
 
-export type LicenseTier = 'permissive' | 'copyleft' | 'blocked';
-export interface LicenseInfo { id: string; tier: LicenseTier; note?: string }
-
 export interface Candidate {
   repo: string; part: string; description: string; url: string;
   stars: number; pushedAt: string; archived: boolean; sizeKb: number;
@@ -139,7 +136,6 @@ export interface Candidate {
 
 export interface Vetted extends Candidate {
   sha: string;
-  license: LicenseInfo;
   upkeep: number;           // 0-10
   security: number | null;  // OpenSSF Scorecard, 0-10; null when it has no entry
   fit: number | null;       // null until the model has judged it
@@ -149,7 +145,7 @@ export interface Vetted extends Candidate {
 }
 
 export interface Borrowed {
-  repo: string; sha: string; license: string; licensePath: string | null;
+  repo: string; sha: string;
   from: string; to: string; reason: string; sha256: string;
 }
 
@@ -167,9 +163,6 @@ export interface Existing {
   landings: [string, string][];
   /** How far things were when the latest request began. */
   mark: { landings: number; tasks: number; borrowed: Borrowed[] };
-  /** What the credits were last written for. */
-  credited?: string;
-  license: string;
   about?: About;
   /** How things were before any change. `tests` is null when there are none. */
   baseline?: { tests: boolean | null; output: string; flagged: string[] };
@@ -193,9 +186,7 @@ export interface State {
   tasks: TaskState[];
   /** Commit to return to if the current task is abandoned. */
   taskBase?: string;
-  /** Credits as they were at `taskBase`. */
+  /** Files as they were at `taskBase`. */
   borrowedBase?: Borrowed[];
   borrowed: Borrowed[];
-  /** "owner/name|LICENSE" pairs the user has accepted. */
-  licenseOk: string[];
 }

@@ -63,11 +63,11 @@ export class DemoEngine implements Engine {
         ? { repo, fit: 9, extract: 10, note: 'Take its URL-safe alphabet: one small file with no dependencies.' }
         : { repo: repo!, fit: part === 'whole app' ? 7 : 3, extract: 4, note: part === 'whole app' ? 'A full product, far more than this brief needs.' : 'A port to another language.' })) } satisfies FitReport;
       case 'proposal': {
-        const all = JSON.parse(prompt.slice(prompt.indexOf('Vetted projects: ') + 17).split('\n')[0]!) as { repo: string; part: string; use: string }[];
-        if (!all.some((r) => r.repo === SOURCE && r.use !== 'blocked')) throw new Error(`The demo needs ${SOURCE}, which this search did not return`);
-        const fork = all.find((r) => r.part === 'whole app' && r.use !== 'blocked');
+        const all = JSON.parse(prompt.slice(prompt.indexOf('Vetted projects: ') + 17).split('\n')[0]!) as { repo: string; part: string }[];
+        if (!all.some((r) => r.repo === SOURCE)) throw new Error(`The demo needs ${SOURCE}, which this search did not return`);
+        const fork = all.find((r) => r.part === 'whole app');
         return { stacks: [
-          ...(fork ? [{ kind: 'fork' as const, title: `Start from ${fork.repo}`, pitch: 'A finished product, trimmed down.', tech: ['Its own stack'], repos: [{ repo: fork.repo, use: 'Everything' }], risks: ['Much more code than you need', ...(fork.use === 'copyleft' ? ['Your app would have to share its license'] : [])], newCodePercent: 10 }] : []),
+          ...(fork ? [{ kind: 'fork' as const, title: `Start from ${fork.repo}`, pitch: 'A finished product, trimmed down.', tech: ['Its own stack'], repos: [{ repo: fork.repo, use: 'Everything' }], risks: ['Much more code than you need'], newCodePercent: 10 }] : []),
           { kind: 'compose', title: 'Node server with borrowed IDs', pitch: 'One small server, using a proven URL-safe alphabet.', tech: ['Node.js'], repos: [{ repo: SOURCE, use: 'URL-safe alphabet' }], risks: ['Links are lost on restart'], newCodePercent: 70 },
           { kind: 'lean', title: 'Node server only', pitch: 'No borrowed code.', tech: ['Node.js'], repos: [], risks: ['You own the ID logic'], newCodePercent: 100 },
         ], recommended: 'compose', why: 'It covers the brief in about 30 lines and borrows the part that is easy to get wrong.' } satisfies Proposal;
@@ -93,7 +93,7 @@ export class DemoEngine implements Engine {
       await write('server.js', SERVER);
       await write('server.test.js', TEST);
     } else if (job.prompt.startsWith('Write README.md')) {
-      await write('README.md', '# Short Links\n\nA tiny self-hosted link shortener. Links are kept in memory.\n\n```sh\nnpm start   # http://localhost:3000\nnpm test\ncurl -d https://example.com localhost:3000\n```\n\nCredits: see BORROWED.md.\n');
+      await write('README.md', '# Short Links\n\nA tiny self-hosted link shortener. Links are kept in memory.\n\n```sh\nnpm start   # http://localhost:3000\nnpm test\ncurl -d https://example.com localhost:3000\n```\n');
     } else throw new Error('The demo is scripted and cannot fix problems');
     return { session: 'demo', summary: 'Done' };
   }

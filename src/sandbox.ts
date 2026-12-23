@@ -1,7 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
-import { GO_CACHE } from './packages.js';
+
+/** Where Go modules are kept between commands, so installs are not repeated. */
+export const GO_CACHE = '.cache/go-mod';
 
 export interface RunResult { code: number; output: string }
 export interface Sandbox {
@@ -21,7 +23,7 @@ export function dockerArgs(root: string, image: string, name: string, command: s
     '--memory', '2g', '--cpus', '2', '--pids-limit', '512',
     '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
     '--env', 'HOME=/tmp', '--env', 'CI=1',
-    // Keep Go modules between commands, and where the license check can read them.
+    // Keep Go modules between commands.
     '--env', `GOMODCACHE=/app/${GO_CACHE}`, '--env', 'GOCACHE=/app/.cache/go-build', '--env', 'GOFLAGS=-modcacherw',
     // The same for the other languages an existing project may use.
     '--env', 'CARGO_HOME=/app/.cache/cargo', '--env', 'BUNDLE_PATH=/app/.cache/bundle', '--env', 'GRADLE_USER_HOME=/app/.cache/gradle', '--env', 'MAVEN_ARGS=-Dmaven.repo.local=/app/.cache/m2',

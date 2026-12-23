@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { State } from './types.js';
+
+/** Read a regular file; never follows a symlink, since containers can write to the app folder. */
+export const readPlain = (p: string): Buffer | null => { try { return lstatSync(p).isFile() ? readFileSync(p) : null; } catch { return null; } };
 
 /** Write to a new file, then rename. A symlink planted at `path` is replaced, never followed. */
 export function writeAtomic(path: string, data: string | Buffer, mode = 0o666): void {
@@ -46,7 +49,7 @@ export class Store {
 }
 
 export function newState(idea: string, mode: State['mode'], budgetUsd: number): State {
-  return { version: 1, idea, step: 'goal', mode, budgetUsd, spentUsd: 0, tasks: [], borrowed: [], licenseOk: [] };
+  return { version: 1, idea, step: 'goal', mode, budgetUsd, spentUsd: 0, tasks: [], borrowed: [] };
 }
 
 export function slug(text: string): string {

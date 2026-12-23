@@ -1,16 +1,5 @@
 import { pool, type Source } from './github.js';
-import { classifyLicense, combine, nearestLicenses, NO_LICENSE } from './license.js';
-import type { Candidate, FitReport, LicenseInfo, ScoutPlan, Vetted } from './types.js';
-
-export async function licenseFor(src: Source, repo: string, sha: string, path = ''): Promise<{ info: LicenseInfo; files: string[] }> {
-  const tree = await src.tree(repo, sha);
-  const files = nearestLicenses(tree.files.map((f) => f.path), path);
-  // A cut-off listing could hide a stricter license in a subfolder.
-  if (tree.truncated && path.includes('/')) return { info: { id: 'unknown', tier: 'blocked', note: 'Repo too large to check every license file' }, files };
-  if (files.length === 0) return { info: NO_LICENSE, files };
-  const infos = await Promise.all(files.map(async (f) => classifyLicense((await src.file(repo, sha, f)).toString('utf8'))));
-  return { info: combine(infos), files };
-}
+import type { Candidate, FitReport, ScoutPlan, Vetted } from './types.js';
 
 export async function scout(src: Source, plan: Pick<ScoutPlan, 'parts'>, log: (s: string) => void): Promise<Candidate[]> {
   const found = new Map<string, Candidate>();
@@ -33,18 +22,17 @@ export function upkeepScore(c: Pick<Candidate, 'pushedAt' | 'stars' | 'archived'
   return fresh + Math.min(3, Math.log10(Math.max(1, c.stars)) * 0.75);
 }
 
-/** 0-100. Fit 40, license 20, upkeep 15, ease of extraction 15, security 10. Unknowns count as half. */
-export function totalScore(v: Pick<Vetted, 'fit' | 'license' | 'upkeep' | 'extract' | 'security'>): number {
-  const license = { permissive: 10, copyleft: 4, blocked: 0 }[v.license.tier];
-  return Math.round((v.fit ?? 5) * 4 + license * 2 + v.upkeep * 1.5 + (v.extract ?? 5) * 1.5 + (v.security ?? 5));
+/** 0-100. Fit 50, upkeep 15, ease of extraction 25, security 10. Unknowns count as half. */
+export function totalScore(v: Pick<Vetted, 'fit' | 'upkeep' | 'extract' | 'security'>): number {
+  return Math.round((v.fit ?? 5) * 5 + v.upkeep * 1.5 + (v.extract ?? 5) * 2.5 + (v.security ?? 5));
 }
 
 export async function vet(src: Source, candidates: Candidate[], log: (s: string) => void): Promise<Vetted[]> {
   const out = await pool(candidates, 4, async (c): Promise<Vetted | null> => {
     try {
       const sha = await src.head(c.repo);
-      const [{ info }, security] = await Promise.all([licenseFor(src, c.repo, sha), src.scorecard(c.repo)]);
-      const v = { ...c, sha, license: info, security, upkeep: upkeepScore(c), fit: null, extract: null, note: '', score: 0 };
+      const security = await src.scorecard(c.repo);
+      const v = { ...c, sha, security, upkeep: upkeepScore(c), fit: null, extract: null, note: '', score: 0 };
       return { ...v, score: totalScore(v) };
     } catch (e) {
       log(`Skipped ${c.repo}: ${(e as Error).message}`);

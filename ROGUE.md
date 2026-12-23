@@ -4,7 +4,7 @@ Rogue Code reads this file before every step. Edit it freely: Rogue never change
 
 ## What this is
 
-Rogue Code is a terminal (Ink/React) CLI that builds new apps by finding, vetting, and crediting open source projects to borrow from. It's a TypeScript ESM project: the `rogue` binary is compiled from `src/cli.tsx` with tsc, the interface is Ink + React, models are reached through `@anthropic-ai/claude-agent-sdk` and provider APIs, and sandboxed builds/tests run in Docker. Tests use the Node test runner through tsx.
+Rogue Code is a terminal (Ink/React) CLI that builds new apps by finding open source projects worth stealing from and lifting the code. It's a TypeScript ESM project: the `rogue` binary is compiled from `src/cli.tsx` with tsc, the interface is Ink + React, models are reached through `@anthropic-ai/claude-agent-sdk` and provider APIs, and sandboxed builds/tests run in Docker. Tests use the Node test runner through tsx.
 
 ## Commands
 

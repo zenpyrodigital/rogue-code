@@ -9,38 +9,36 @@
 <text x="16" y="99.5" textLength="8.4" fill="#d8dee9">●</text>
 <text x="32.8" y="99.5" textLength="672" fill="#d8dee9">I will reuse the calendar from the approved stack and add a form for open times.</text>
 <text x="16" y="117.5" textLength="8.4" fill="#d8dee9">↳</text>
-<text x="32.8" y="117.5" textLength="537.6" fill="#d8dee9" opacity="0.55">Borrowed example/calendar/src/grid.js -&gt; vendor/calendar/grid.js</text>
-<text x="24.4" y="153.5" textLength="193.2" fill="#d8dee9" font-weight="700">Write public/booking.js</text>
-<text x="24.4" y="189.5" textLength="436.8" fill="#7fd88f">+ import { grid } from '../vendor/calendar/grid.js';</text>
-<text x="24.4" y="207.5" textLength="8.4" fill="#7fd88f">+</text>
-<text x="24.4" y="225.5" textLength="478.8" fill="#7fd88f">+ const slots = await (await fetch('/api/slots')).json();</text>
-<text x="24.4" y="243.5" textLength="445.2" fill="#7fd88f">+ grid(document.querySelector('#days'), slots, book);</text>
-<text x="24.4" y="279.5" textLength="8.4" fill="#7fd88f">❯</text>
-<text x="41.2" y="279.5" textLength="75.6" fill="#7fd88f">1. Accept</text>
+<text x="32.8" y="117.5" textLength="537.6" fill="#d8dee9">Borrowed example/calendar/src/grid.js -&gt; vendor/calendar/grid.js</text>
+<text x="24.4" y="153.5" textLength="193.2" fill="#d8dee9">Write public/booking.js</text>
+<text x="24.4" y="189.5" textLength="436.8" fill="#d8dee9">+ import { grid } from '../vendor/calendar/grid.js';</text>
+<text x="24.4" y="207.5" textLength="8.4" fill="#d8dee9">+</text>
+<text x="24.4" y="225.5" textLength="478.8" fill="#d8dee9">+ const slots = await (await fetch('/api/slots')).json();</text>
+<text x="24.4" y="243.5" textLength="445.2" fill="#d8dee9">+ grid(document.querySelector('#days'), slots, book);</text>
+<text x="24.4" y="279.5" textLength="8.4" fill="#d8dee9">❯</text>
+<text x="41.2" y="279.5" textLength="75.6" fill="#d8dee9">1. Accept</text>
 <text x="41.2" y="297.5" textLength="134.4" fill="#d8dee9">2. Edit the file</text>
-<text x="192.4" y="297.5" textLength="142.8" fill="#d8dee9" opacity="0.55">opens your editor</text>
+<text x="192.4" y="297.5" textLength="142.8" fill="#d8dee9">opens your editor</text>
 <text x="41.2" y="315.5" textLength="218.4" fill="#d8dee9">3. Always allow file edits</text>
 <text x="41.2" y="333.5" textLength="75.6" fill="#d8dee9">4. Reject</text>
-<rect x="16" y="364.4" width="840" height="1.2" fill="#e5c07b"/>
-<text x="24.4" y="387.5" textLength="8.4" fill="#e5c07b">›</text>
-<rect x="41.2" y="374" width="8.4" height="18" fill="#d8dee9" shape-rendering="crispEdges"/>
-<text x="49.6" y="387.5" textLength="218.4" fill="#d8dee9" opacity="0.55">or type what to do instead</text>
-<rect x="16" y="400.4" width="840" height="1.2" fill="#e5c07b"/>
-<text x="16" y="423.5" textLength="8.4" fill="#7fd88f">✓</text>
-<text x="32.8" y="423.5" textLength="33.6" fill="#7fd88f">goal</text>
-<text x="83.2" y="423.5" textLength="8.4" fill="#7fd88f">✓</text>
-<text x="100" y="423.5" textLength="42" fill="#7fd88f">scout</text>
-<text x="158.8" y="423.5" textLength="8.4" fill="#7fd88f">✓</text>
-<text x="175.6" y="423.5" textLength="25.2" fill="#7fd88f">vet</text>
-<text x="217.6" y="423.5" textLength="8.4" fill="#7fd88f">✓</text>
-<text x="234.4" y="423.5" textLength="58.8" fill="#7fd88f">propose</text>
-<text x="310" y="423.5" textLength="8.4" fill="#7fd88f">✓</text>
-<text x="326.8" y="423.5" textLength="75.6" fill="#7fd88f">blueprint</text>
-<text x="419.2" y="423.5" textLength="8.4" fill="#7fd88f" font-weight="700">●</text>
-<text x="436" y="423.5" textLength="75.6" fill="#7fd88f" font-weight="700">build 1/5</text>
-<text x="528.4" y="423.5" textLength="8.4" fill="#d8dee9" opacity="0.55">○</text>
-<text x="545.2" y="423.5" textLength="33.6" fill="#d8dee9" opacity="0.55">ship</text>
-<text x="16" y="441.5" textLength="58.8" fill="#e5c07b" font-weight="700">APPROVE</text>
-<text x="83.2" y="441.5" textLength="772.8" fill="#d8dee9" opacity="0.55">asks before each change | Shift+Tab to switch | / for commands | $0.84 of $10.00 | Ctrl+C to</text>
-<text x="24.4" y="459.5" textLength="436.8" fill="#d8dee9" opacity="0.55">quit | evil: my-uncensored-model &gt; claude-sonnet-5-6</text>
+<rect x="16" y="364.4" width="840" height="1.2" fill="#d8dee9"/>
+<text x="24.4" y="387.5" textLength="8.4" fill="#d8dee9">›</text>
+<text x="49.6" y="387.5" textLength="218.4" fill="#d8dee9">or type what to do instead</text>
+<rect x="16" y="400.4" width="840" height="1.2" fill="#d8dee9"/>
+<text x="16" y="423.5" textLength="8.4" fill="#d8dee9">✓</text>
+<text x="32.8" y="423.5" textLength="33.6" fill="#d8dee9">goal</text>
+<text x="83.2" y="423.5" textLength="8.4" fill="#d8dee9">✓</text>
+<text x="100" y="423.5" textLength="42" fill="#d8dee9">scout</text>
+<text x="158.8" y="423.5" textLength="8.4" fill="#d8dee9">✓</text>
+<text x="175.6" y="423.5" textLength="25.2" fill="#d8dee9">vet</text>
+<text x="217.6" y="423.5" textLength="8.4" fill="#d8dee9">✓</text>
+<text x="234.4" y="423.5" textLength="58.8" fill="#d8dee9">propose</text>
+<text x="310" y="423.5" textLength="8.4" fill="#d8dee9">✓</text>
+<text x="326.8" y="423.5" textLength="75.6" fill="#d8dee9">blueprint</text>
+<text x="419.2" y="423.5" textLength="8.4" fill="#d8dee9">●</text>
+<text x="436" y="423.5" textLength="75.6" fill="#d8dee9">build 1/5</text>
+<text x="528.4" y="423.5" textLength="8.4" fill="#d8dee9">○</text>
+<text x="545.2" y="423.5" textLength="33.6" fill="#d8dee9">ship</text>
+<text x="16" y="441.5" textLength="840" fill="#d8dee9">APPROVE asks before each change | Shift+Tab to switch | / for commands | $0.84 of $10.00 | Ctrl+C to</text>
+<text x="24.4" y="459.5" textLength="436.8" fill="#d8dee9">quit | evil: my-uncensored-model &gt; claude-sonnet-5-6</text>
 </svg>
