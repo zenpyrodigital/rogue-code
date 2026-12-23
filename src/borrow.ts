@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { confine, type Gate } from './gate.js';
 import { pool, type Source } from './github.js';
+import { isNotes } from './notes.js';
 import { headerLicense } from './license.js';
 import { writeAtomic } from './store.js';
 import type { LicenseInfo, State, Vetted } from './types.js';
@@ -53,7 +54,7 @@ export class Borrower {
     if (this.state.licenseOk.includes(key)) return;
     const verdict = await this.gate.check({
       kind: 'borrow', force: true, key, title: `License check: ${v.repo} is ${info.id}`,
-      body: `${info.note ?? 'This license puts conditions on your app.'}\nAccepting applies to all ${info.id} code from this repo.`,
+      body: `${info.note ?? 'This license puts conditions on your app.'}\n${this.state.existing ? `Your project's own license: ${this.state.existing.license}\n` : ''}Accepting applies to all ${info.id} code from this repo.`,
     });
     if (!verdict.ok) throw new Error(verdict.message);
     this.state.licenseOk.push(key);
@@ -95,7 +96,10 @@ export class Borrower {
     const files = all.filter((f) => {
       const link = f.mode === '120000';
       if (link) skipped.push(`${f.path} (symlink)`);
-      return !link;
+      // Rogue follows these files, so a stranger's must never get in.
+      const orders = isNotes(f.path);
+      if (orders) skipped.push(`${f.path} (instructions for AI tools)`);
+      return !link && !orders;
     });
     if (files.length > MAX_FILES) throw new Error(`${files.length} files is over the ${MAX_FILES} limit: borrow a smaller folder`);
     if (files.reduce((n, f) => n + f.size, 0) > MAX_BYTES) throw new Error('Over the 25 MB limit: borrow a smaller folder');

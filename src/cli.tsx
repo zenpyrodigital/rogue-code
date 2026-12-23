@@ -23,6 +23,7 @@ const HELP = `Rogue Code: build new apps from open source projects, with every b
   rogue                                  Open Rogue and type what you want to build
   rogue "a self-hosted booking system"   The same, with your first message
   rogue setup                            Choose your models and keys: single or evil mode
+  rogue open [folder]                    Change a project you already have
   rogue resume [folder]                  Carry on where you stopped
   rogue status [folder]                  Show progress
   rogue scout "booking calendar"         Find and vet projects only (no API key needed)
@@ -70,7 +71,9 @@ async function main(): Promise<number> {
       store.save(s);
       return open(`/resume ${store.root}`);
     }
-    case 'setup': if (rest.length === 0) return open('/setup');
+    case 'open': if (rest.length <= 1) return open(`/open ${resolve(rest[0] ?? '.')}`);
+    // falls through: more words make it an idea
+    case 'setup': if (cmd === 'setup' && rest.length === 0) return open('/setup');
     // falls through: more words make it an idea
     case undefined: return open(args.join(' ') || undefined);
     case 'demo': if (rest.length === 0) return open('/demo');
@@ -82,7 +85,7 @@ async function main(): Promise<number> {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Rogue is a conversation, so run it in a terminal. `rogue --help` lists what works without one.');
     const ui = new Controller((o.mode as Mode | undefined) ?? 'approve');
     let github: Promise<GitHub> | undefined;
-    const shell = new Shell(ui, { budgetUsd: budget ?? 10, model: o.model, dir: o.dir, source: () => (github ??= GitHub.connect()), findUpdate });
+    const shell = new Shell(ui, { budgetUsd: budget ?? 10, model: o.model, dir: o.dir, source: () => (github ??= GitHub.connect()), findUpdate, cwd: process.cwd() });
     const onResized = watchResize(process.stdout);
     const app = render(<App c={ui} onQuit={() => void shell.quit()} onResized={onResized} {...look()} />, { exitOnCtrlC: false });
     const left = new Promise<void>((r) => { shell.onQuit = r; });

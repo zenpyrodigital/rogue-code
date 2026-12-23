@@ -56,6 +56,21 @@ Say what you want in your own words. Rogue asks questions about your idea, and y
 
 `/help` lists the commands. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
 
+## Changing a project you already have
+
+Run `rogue` inside the project and type what you want changed, or use `/open ~/code/my-app` (`rogue open ~/code/my-app`).
+
+- Rogue works in its own copy of your last commit, in `~/.rogue/work`. **Your files are not touched.** The finished change arrives in your project as a branch, such as `rogue/add-login`, for you to look at and merge. If the project is not in git yet, Rogue asks before starting git there.
+- It first works out how the project is installed, started and tested, and shows you. Outside auto mode you can correct it.
+- It runs your existing tests before changing anything, again after every task, and once more at the end.
+- It only looks for code to borrow when the change calls for it, and shows your project's license next to any license that needs your OK.
+
+Commands run in a plain Linux container: Node, Python, Go, Rust, Ruby or Java. A project that needs a database, system packages, a Mac or Windows can be changed, but not fully tested.
+
+## ROGUE.md
+
+Every project gets a `ROGUE.md` with what it is, its commands and its style. Add your own rules to it: Rogue reads it before every step and never changes it. Rogue also reads `AGENTS.md` and `CLAUDE.md` from the project's top folder; where they disagree, `ROGUE.md` wins. These files are never copied in from borrowed projects.
+
 ## Updating
 
 Rogue looks for a newer version when it starts and tells you if there is one. `/update` lets the current step finish, installs it, restarts, and carries on in the project you were in. A git copy updates from its own branch, and goes back if the new version does not build. A copy installed with npm updates from npm, once the package is published (`"private": true` in `package.json` keeps this off until then). Set `ROGUE_NO_UPDATE_CHECK=1` to skip the check at start.
@@ -79,11 +94,11 @@ Each step saves its result in `.rogue/`, so `rogue resume` carries on after you 
 ## Rules the model cannot change
 
 - **Licenses** are read from the license text closest to each file, plus the file's SPDX header. Permissive passes, copyleft asks, anything else is reference only. This is a filter, not legal advice.
-- **Files**: edits stay inside the app folder. Git data and Rogue's records are off limits.
+- **Files**: edits stay inside the app folder. Git data, Rogue's records and `ROGUE.md` are off limits.
 - **Commands** run in a throwaway Docker container that sees only the app folder. It does have internet access, which package installs need.
 - **Installed packages** (npm, Python, Go) are checked at the end. `BORROWED.md` lists each one whose license is not plainly permissive or could not be read.
 - **Credits**: `BORROWED.md` and `NOTICE` are written from Rogue's own log, not by the model.
 
 ## Code
 
-`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `borrow.ts`, `license.ts`, `packages.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list. `providers.ts` and `setup.ts` are models and keys, `chat.ts` and `tools.ts` run every model other than Claude, `evil.ts` and `worker.ts` are evil mode, and `update.ts` is `/update`. `scripts/make-screens.tsx` draws the pictures above.
+`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `borrow.ts`, `license.ts`, `packages.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list. `providers.ts` and `setup.ts` are models and keys, `chat.ts` and `tools.ts` run every model other than Claude, `evil.ts` and `worker.ts` are evil mode, `update.ts` is `/update`, `existing.ts` handles projects Rogue did not start, and `notes.ts` is `ROGUE.md`. `scripts/make-screens.tsx` draws the pictures above.

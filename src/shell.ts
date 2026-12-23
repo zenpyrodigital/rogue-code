@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { COMMANDS } from './compose.js';
 import type { Controller } from './controller.js';
 import { DemoEngine } from './demo.js';
 import { ChatEngine } from './chat.js';
 import { ClaudeEngine, type Auth, type Engine } from './engine.js';
 import { EvilEngine } from './evil.js';
+import { clearCopies, findProject, inside, takeCopy } from './existing.js';
 import { Stopped } from './gate.js';
 import type { Source } from './github.js';
 import { AuthError } from './http.js';
@@ -29,6 +30,8 @@ export interface ShellOptions {
   engine?: Engine;
   sandbox?(root: string, state: State): Sandbox;
   home?: string;
+  /** Where Rogue was started, to notice when that is inside a project. */
+  cwd?: string;
   /** Looks for a newer Rogue. Left out in tests, so nothing goes online. */
   findUpdate?: typeof findUpdate;
 }
@@ -48,9 +51,12 @@ export class Shell {
   private config: Config | null = null;
   private settings: Settings;
   readonly library: Library;
+  /** The project Rogue was started in, if any. */
+  private here: string | null;
 
   constructor(private ui: Controller, private o: ShellOptions) {
     this.settings = new Settings(o.home);
+    this.here = o.cwd ? findProject(o.cwd) : null;
     this.library = new Library(o.home);
     this.engine = o.engine ?? null;
     ui.onCommand = (name, arg) => this.command(name, arg);
@@ -99,6 +105,7 @@ export class Shell {
 
   async run(first?: string): Promise<void> {
     if (first === undefined) this.ui.log('info', `Tell Rogue what you want to build. It asks what it needs to know, then finds open source projects to build it from.${this.recent().length ? ' /resume goes back to an earlier project.' : ''}`);
+    if (first === undefined && this.here) this.ui.log('info', `You are in ${basename(this.here)}. Type what to change in it, or describe a new app.`);
     if (!this.o.engine) { try { const c = this.settings.config(); if (c) this.engine = this.use(c); else if (first === undefined && !process.env.ANTHROPIC_API_KEY) this.ui.log('info', 'New here? /setup picks your model and key: a provider, your own endpoint or a local model.'); } catch (e) { this.ui.log('error', (e as Error).message); } }
     let next = first;
     while (!this.quitting) {
@@ -114,11 +121,12 @@ export class Shell {
   }
 
   private async handle(text: string): Promise<void> {
-    const cmd = /^\/(resume|scout|demo|setup)(?:\s+([\s\S]*))?$/.exec(text);
+    const cmd = /^\/(resume|scout|demo|setup|open)(?:\s+([\s\S]*))?$/.exec(text);
     if (cmd?.[1] === 'setup') { await this.setup(); return; }
     if (cmd?.[1] === 'demo') return this.demo();
     if (cmd?.[1] === 'scout') return this.scout(cmd[2] ?? '');
     if (cmd?.[1] === 'resume') return this.resume(cmd[2]);
+    if (cmd?.[1] === 'open') return this.open(cmd[2] || this.here, '');
 
     this.talk.push(`User: ${text}`);
     return this.think(text);
@@ -135,9 +143,12 @@ export class Shell {
     try {
       r = await engine.structured('intent', Intent, `The user is at Rogue Code's opening screen. Decide what they want:
 - build: they say what app, tool or system they want, even in a few words. Questions about it come later, so do not ask any now.
+- change: they want something added, fixed or changed in a project that already exists.
 - scout: they only want to find or compare open source projects.
 - reply: anything else, such as a greeting or a question about Rogue. Answer briefly and invite them to describe an app.
 Rogue works in steps: goal, scout, vet, propose stacks, blueprint, build, ship. Commands: ${COMMANDS.map((c) => `/${c.name}`).join(' ')}.
+
+${this.here ? `Rogue was started inside an existing project called "${basename(this.here)}", so wishes about "it" or "the app", and fixes or features without a new product, mean that project.` : 'Rogue was not started inside a project.'}
 
 Conversation so far:
 ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd), signal: stop.signal, spent: (usd) => { spent += usd; }, log: () => {} });
@@ -149,6 +160,11 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     } finally { this.ui.busy(null); this.ui.interrupt = undefined; this.stop = null; }
 
     if (r.action === 'scout' && r.query.trim()) return this.scout(r.query);
+    if (r.action === 'change') {
+      const folder = r.folder.trim() || this.here;
+      if (folder) { this.talk = []; return this.open(folder, r.idea || text, spent); }
+      r.reply = 'Which project should change? Open it with /open and its folder, for example: /open ~/code/my-app';
+    }
     if (r.action !== 'build') {
       this.talk.push(`Rogue: ${r.reply}`);
       return this.ui.log('agent', r.reply || 'Tell me what you would like to build.');
@@ -164,7 +180,8 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
   private folder(name: string): string {
     if (this.o.dir) return resolve(this.o.dir);
     const free = (p: string): boolean => !existsSync(p) || readdirSync(p).length === 0;
-    const base = resolve(slug(name));
+    // A new app does not belong inside another project.
+    const base = this.here ? join(dirname(this.here), slug(name)) : resolve(slug(name));
     for (let i = 1; ; i++) { const p = i === 1 ? base : `${base}-${i}`; if (free(p)) return p; }
   }
 
@@ -179,7 +196,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     this.root = real.root;
     this.ui.setMode(state.mode);
     this.ui.onMode = (m) => { state.mode = m; real.save(state); };
-    this.ui.log('info', `Project folder: ${real.root}`);
+    this.ui.log('info', state.existing ? `Working in a copy of ${state.existing.origin}. Your own files stay as they are; the result comes back as a branch.` : `Project folder: ${real.root}`);
     try {
       await new Workflow({
         ui: this.ui, engine, store: real, signal: stop.signal, src: await this.o.source(), library: this.library,
@@ -208,6 +225,33 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     await this.project(store, state, new DemoEngine());
   }
 
+  /** Change a project that Rogue did not start. */
+  private async open(folder: string | null, idea: string, spent = 0): Promise<void> {
+    if (!folder) return this.ui.log('warn', 'Say which folder, for example: /open ~/code/my-app');
+    const path = resolve(this.o.cwd ?? '.', folder.replace(/^~(?=$|[\\/])/, homedir()));
+    const home = this.o.home ?? join(homedir(), '.rogue');
+    const found = findProject(path) ?? path;
+    // Built here by Rogue: it knows the project already.
+    if (new Store(found).exists) { if (idea) this.ui.later(idea); return this.resume(found); }
+    const origin = existsSync(found) ? realpathSync(found) : found;
+    if (inside(existsSync(home) ? realpathSync(home) : home, origin)) return this.ui.log('warn', 'That folder belongs to Rogue. Use /resume instead.');
+    const open = this.recent().find((p) => { const s = new Store(p).load(); return s.existing?.origin === origin && s.step !== 'done'; });
+    if (open) {
+      const s = new Store(open).load();
+      const pick = await this.ui.choose(`There is an unfinished change to ${basename(origin)}`, [
+        { value: 'new', label: 'Start another one' }, { value: 'old', label: 'Carry on with it', hint: (s.brief?.summary || s.idea || 'just opened').slice(0, 60) }]);
+      if (pick === 'old') return this.resume(open);
+    }
+    const engine = await this.ready();
+    const work = join(home, 'work');
+    await clearCopies(work, origin);
+    const { root, existing } = await takeCopy(this.ui, origin, work, idea.split('\n')[0]!);
+    const state = { ...newState(idea, this.ui.mode(), this.o.budgetUsd), existing, spentUsd: spent };
+    const store = new Store(root);
+    store.save(state);
+    await this.project(store, state, engine);
+  }
+
   private async resume(path?: string): Promise<void> {
     let root = path && resolve(path);
     if (!root) {
@@ -215,7 +259,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       if (all.length === 0) return this.ui.log('info', 'No earlier projects yet. Tell Rogue what you want to build.');
       root = await this.ui.choose('Which project?', all.slice(0, 9).map((p) => {
         const s = new Store(p).load();
-        return { value: p, label: s.brief?.name ?? basename(p), hint: `${s.step === 'done' ? 'finished' : `at ${s.step}`}, ${p}` };
+        return { value: p, label: s.brief?.name ?? s.existing?.about?.name ?? basename(p), hint: `${s.step === 'done' ? 'finished' : `at ${s.step}`}, ${s.existing ? `change to ${s.existing.origin}` : p}` };
       }));
     }
     const store = new Store(root);
@@ -300,7 +344,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       case 'models':
         ui.log('info', this.config ? describe(this.config) : 'No model is set up yet. /setup picks one.');
         return true;
-      case 'resume': case 'scout': case 'demo': case 'setup': {
+      case 'resume': case 'scout': case 'demo': case 'setup': case 'open': {
         const p = ui.prompts[0];
         if (state || !p || p.title !== null) { ui.log('info', state ? 'Leave this project first with /stop' : 'One moment, Rogue is still busy'); return true; }
         p.done({ text: `/${name}${arg ? ` ${arg}` : ''}` });

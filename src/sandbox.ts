@@ -23,6 +23,8 @@ export function dockerArgs(root: string, image: string, name: string, command: s
     '--env', 'HOME=/tmp', '--env', 'CI=1',
     // Keep Go modules between commands, and where the license check can read them.
     '--env', `GOMODCACHE=/app/${GO_CACHE}`, '--env', 'GOCACHE=/app/.cache/go-build', '--env', 'GOFLAGS=-modcacherw',
+    // The same for the other languages an existing project may use.
+    '--env', 'CARGO_HOME=/app/.cache/cargo', '--env', 'BUNDLE_PATH=/app/.cache/bundle', '--env', 'GRADLE_USER_HOME=/app/.cache/gradle', '--env', 'MAVEN_ARGS=-Dmaven.repo.local=/app/.cache/m2',
     '--mount', `type=bind,source=${root},target=/app`,
     // Hide git and Rogue's records: a planted git hook would otherwise run on the host at the next commit.
     '--tmpfs', '/app/.git', '--tmpfs', '/app/.rogue',

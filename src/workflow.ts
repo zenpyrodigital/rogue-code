@@ -1,15 +1,19 @@
 import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { Borrower } from './borrow.js';
 import { writeCredits } from './credits.js';
 import { BudgetError, checkDeclined, RefusalError, type BuildTools, type CallContext, type Engine } from './engine.js';
 import { Gate, Stopped, type UI } from './gate.js';
+import { deliver, overview } from './existing.js';
 import { Git } from './git.js';
 import type { Source } from './github.js';
 import { lookUp, type Library } from './library.js';
+import { firstNotes, hasNotes, projectNotes } from './notes.js';
+import { packageLicenses } from './packages.js';
 import type { Sandbox } from './sandbox.js';
-import type { Store } from './store.js';
-import { Blueprint, Brief, FitReport, Proposal, Questions, ScoutPlan, type Stack, type State, type Vetted } from './types.js';
+import { writeAtomic, type Store } from './store.js';
+import { About, Blueprint, Brief, ChangeBlueprint, ChangeQuestions, ChangeScout, FitReport, Proposal, Questions, ScoutPlan, type Stack, type State, type Vetted } from './types.js';
 import { applyFit, readmeExcerpt, scout, vet } from './vet.js';
 
 export interface Deps { ui: UI; engine: Engine; src: Source; sandbox: Sandbox; store: Store; signal: AbortSignal;
@@ -25,6 +29,7 @@ const said = (notes: string[]): string => (notes.length ? `\n\nThe user added th
 const list = (xs: string[]): string => xs.map((x) => `- ${x}`).join('\n');
 
 export const show = {
+  about: (a: About): string => `# ${a.name}\n\n${a.summary}\n\n**Language:** ${a.language}\n**Runs in:** ${a.image}\n**Install:** ${a.install || 'nothing'}\n**Test:** ${a.test || 'no tests found'}\n**Start:** ${a.start || 'not an app that starts'}\n**Style:** ${a.conventions}\n${a.limits.length ? `\n## Cannot be tested here\n${list(a.limits)}\n` : ''}`,
   brief: (b: Brief): string => `# ${b.name}\n\n${b.summary}\n\n**For:** ${b.users}\n**Commercial:** ${b.commercial ? 'yes' : 'no'}\n\n## Must have\n${list(b.mustHaves)}\n\n## Out of scope\n${list(b.outOfScope)}\n`,
   vetted: (vs: Vetted[]): string => `# Vetted projects\n\n${vs.map((v) =>
     `## ${v.score}  ${v.repo}\n${v.part} | ${v.license.id}${v.license.tier === 'permissive' ? '' : v.license.tier === 'copyleft' ? ' (needs your OK)' : ' (reference only)'} | ${v.stars} stars | upkeep ${v.upkeep.toFixed(0)}/10 | security ${v.security === null ? 'unknown' : `${v.security}/10`}\n${v.note || v.description}\n`).join('\n')}`,
@@ -79,7 +84,8 @@ export class Workflow {
   /** The app is finished. Anything the user types becomes one more build task. */
   private async more(): Promise<boolean> {
     if (this.d.engine.scripted) return false;
-    const r = await this.d.ui.pick(`${this.state.brief!.name} is ready`, [{ value: 'home', label: 'Back to the start' }], 'or type what to change or add next');
+    const early = this.notes();
+    const r = early.length ? { text: early.join('\n') } : await this.d.ui.pick(`${this.state.brief!.name} is ready`, [{ value: 'home', label: 'Back to the start' }], 'or type what to change or add next');
     if ('value' in r) return false;
     const bp = this.state.blueprint!;
     const tests = [...new Set(bp.tasks.filter((_, i) => this.state.tasks[i]!.status === 'done').map((t) => t.test))];
@@ -143,7 +149,7 @@ export class Workflow {
   private notes = (): string[] => [...this.pending.splice(0), ...this.d.ui.notes()];
 
   private ask<S extends z.ZodType>(label: string, name: string, schema: S, prompt: string): Promise<z.infer<S>> {
-    let full = prompt;
+    let full = prompt + projectNotes(this.d.store.root);
     return this.call(label, (ctx) => { full += said(this.notes()); return this.d.engine.structured(name, schema, full, ctx); });
   }
 
@@ -163,12 +169,16 @@ export class Workflow {
   }
 
   private async goal(): Promise<void> {
+    const x = this.state.existing;
+    if (x) await this.survey(x);
     const { idea } = this.state;
-    const { questions } = await this.ask('Reading your idea', 'questions', Questions,
+    const { questions } = x ? await this.ask('Thinking about the change', 'questions', ChangeQuestions,
+      `Someone wants this change to an existing project:\n${idea}\n\nThe project: ${JSON.stringify(x.about)}\n\nAsk only what you cannot work out yourself and what would really change the result. If the request is clear, ask nothing. Offer realistic options; they can also type their own answer.`) : await this.ask('Reading your idea', 'questions', Questions,
       `Someone wants to build this:\n${idea}\n\nAsk them the 2 to 5 questions whose answers would most change what gets built or which projects get reused. Make them specific to this idea, never generic, and skip anything they already told you. Include whether it is commercial, unless that is clear. Offer realistic options for this idea; they can also type their own answer.`);
     const answers: string[] = [];
     for (const q of questions) answers.push(`Q: ${q.question}\nA: ${await this.d.ui.ask(q.question, q.options)}`);
-    let prompt = `Write a one-page brief for this app. Keep must-haves to what a first version needs.\n\nIdea: ${idea}\n\n${answers.join('\n\n')}`;
+    let prompt = x ? `Write a short brief for this change to an existing project: only the change, not the project. Must-haves are what will be different afterwards. Name it "${x.about!.name}".\n\nChange: ${idea}\n\n${answers.join('\n\n')}\n\nThe project: ${JSON.stringify(x.about)}`
+      : `Write a one-page brief for this app. Keep must-haves to what a first version needs.\n\nIdea: ${idea}\n\n${answers.join('\n\n')}`;
     for (;;) {
       const brief = await this.ask('Writing the brief', 'brief', Brief, prompt);
       this.d.ui.log('doc', show.brief(brief));
@@ -178,17 +188,43 @@ export class Workflow {
     }
   }
 
+  /** Work out what an existing project is, and let the user correct it. */
+  private async survey(x: NonNullable<State['existing']>): Promise<void> {
+    if (!x.about) {
+      let prompt = `Work out what this project is and how to install, test and start it. Commands run in a Linux container with the project at /app, as an ordinary user without root, so system packages cannot be added. Only /app survives between commands: put Python packages in /app/.venv and run them from there. Nothing else is running, such as a database. For pnpm or yarn, use npx.\n\n${await overview(this.d.store.root)}`;
+      for (;;) {
+        const about = await this.ask('Reading the project', 'survey', About, prompt);
+        this.d.ui.log('doc', show.about(about));
+        const change = await this.checkpoint('Did Rogue understand this project?', 'pass');
+        if (change === null) { x.about = about; this.d.store.doc('0-project.md', show.about(about)); this.save(); break; }
+        prompt += `\n\nYour last answer: ${JSON.stringify(about)}\nThe user corrects it: ${change}`;
+      }
+    }
+    if (!this.state.idea) { this.state.idea = await this.d.ui.ask(`What should change in ${x.about.name}?`); this.save(); }
+  }
+
+  /** Make the change without other people's code. */
+  private lean(): void {
+    this.state.vetted = [];
+    this.state.proposal = { recommended: 'lean', why: '', stacks: [{ kind: 'lean', title: 'Use what the project has', pitch: '', tech: [this.state.existing!.about!.language], repos: [], risks: [], newCodePercent: 100 }] };
+    this.state.chosen = 'lean';
+    this.next('blueprint');
+  }
+
   private async scout(): Promise<void> {
+    const x = this.state.existing;
     const mine = this.d.library?.all() ?? [];
-    let prompt = `Split this app into the 2 to 5 parts most worth reusing open source code for, and give GitHub searches for each. Make the first part "whole app", to find close matches to fork.\n\n${JSON.stringify(this.state.brief)}\n\nThe user's own list of projects: ${JSON.stringify(mine.map(({ repo, description }) => ({ repo, description })))}`;
+    let prompt = x ? `Decide whether this change to an existing project is worth reusing open source code for. Most changes are not: leave parts empty then. Otherwise name the 1 to 3 parts that are, with GitHub searches for each, in a language the project can use.\n\nChange: ${JSON.stringify(this.state.brief)}\nProject: ${JSON.stringify(x.about)}\n\nThe user's own list of projects: ${JSON.stringify(mine.map(({ repo, description }) => ({ repo, description })))}` : `Split this app into the 2 to 5 parts most worth reusing open source code for, and give GitHub searches for each. Make the first part "whole app", to find close matches to fork.\n\n${JSON.stringify(this.state.brief)}\n\nThe user's own list of projects: ${JSON.stringify(mine.map(({ repo, description }) => ({ repo, description })))}`;
     for (;;) {
-      const plan = await this.ask('Planning the search', 'search plan', ScoutPlan, prompt);
+      const plan = await this.ask('Planning the search', 'search plan', x ? ChangeScout : ScoutPlan, prompt);
+      if (x && plan.parts.length === 0 && plan.fromList.length === 0) { this.d.ui.log('info', 'This change does not need code from other projects'); return this.lean(); }
       this.d.ui.busy('Searching GitHub');
       const saved = plan.fromList.filter((r) => mine.some((m) => m.repo === r));
       const listed = await lookUp(this.d.src, saved, 'your list', (s) => this.d.ui.log('warn', s));
       if (listed.length) this.d.ui.log('info', `From your list: ${listed.map((c) => c.repo).join(', ')}`);
       const found = [...listed, ...(await scout(this.d.src, plan, (s) => this.d.ui.log('info', s))).filter((c) => !listed.some((l) => l.repo === c.repo))];
       this.d.ui.busy(null);
+      if (x && found.length === 0) { this.d.ui.log('info', 'Found nothing worth borrowing, so Rogue writes it with what the project has'); return this.lean(); }
       const change = found.length === 0 ? 'Nothing was found. Use broader, more common words.' : await this.checkpoint(`Found ${found.length} projects. Vet them?`, 'pass');
       if (change === null) {
         this.state.scout = plan;
@@ -208,6 +244,7 @@ export class Workflow {
   private async vet(): Promise<void> {
     this.d.ui.busy('Checking licenses, upkeep and security');
     let vetted = await vet(this.d.src, this.state.candidates ?? [], (s) => this.d.ui.log('warn', s));
+    if (vetted.length === 0 && this.state.existing) return this.lean();
     if (vetted.length === 0) throw new Error('None of the projects could be checked. Run `rogue resume` to try again.');
     const readmes = await Promise.all(vetted.map(async (v) => `<untrusted repo="${v.repo}" part="${v.part}">\n${v.description}\n${(await readmeExcerpt(this.d.src, v)).replace(/<\/?untrusted/gi, '')}\n</untrusted>`));
     vetted = applyFit(vetted, await this.ask('Judging the fit', 'fit report', FitReport,
@@ -223,14 +260,18 @@ export class Workflow {
   private async propose(): Promise<void> {
     const vetted = this.state.vetted!;
     const facts = vetted.map(({ repo, part, score, license, stars, note }) => ({ repo, part, score, license: license.id, use: license.tier, stars, note }));
-    let prompt = `Propose three ways to build this app:
+    const x = this.state.existing;
+    let prompt = x ? `Propose two ways to make this change to an existing project:
+- compose: borrow code from one or more of the listed projects
+- lean: write it with what the project already has, borrowing nothing
+Name only repos from the list, spelled exactly. Never use a "blocked" one. A "copyleft" one is allowed, but state what it means for a project licensed as "${x.license}" as a risk. Recommend one and say why.\n\nChange: ${JSON.stringify(this.state.brief)}\n\nProject: ${JSON.stringify(x.about)}\n\nVetted projects: ${JSON.stringify(facts)}` : `Propose three ways to build this app:
 - fork: start from the one closest project and change it
 - compose: join pieces of several projects
 - lean: ordinary libraries plus custom code, borrowing little
 Leave out fork or compose only if no project fits. Name only repos from the list, spelled exactly. Never use a "blocked" one. A "copyleft" one is allowed, but state the consequence as a risk. Recommend one and say why.\n\nBrief: ${JSON.stringify(this.state.brief)}\n\nVetted projects: ${JSON.stringify(facts)}`;
     for (let tries = 0; ;) {
-      const p = await this.ask('Designing three stacks', 'proposal', Proposal, prompt);
-      const problem = checkProposal(p, vetted);
+      const p = await this.ask(x ? 'Comparing ways to do it' : 'Designing three stacks', 'proposal', Proposal, prompt);
+      const problem = x && p.stacks.some((s) => s.kind === 'fork') ? 'Only compose and lean are possible for an existing project.' : checkProposal(p, vetted);
       if (problem) {
         if (++tries >= ATTEMPTS) throw new Error(`The proposal kept breaking the rules: ${problem}`);
         prompt += `\n\nYour last proposal had problems. Fix them:\n${problem}`;
@@ -238,7 +279,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       }
       this.d.ui.log('doc', show.proposal(p, vetted));
       const ordered = [...p.stacks].sort((a, b) => Number(b.kind === p.recommended) - Number(a.kind === p.recommended));
-      const r = await this.d.ui.pick<Stack['kind'] | 'stop'>('Which stack?', [
+      const r = await this.d.ui.pick<Stack['kind'] | 'stop'>(x ? 'Which way?' : 'Which stack?', [
         ...ordered.map((s) => ({ value: s.kind, label: `${s.kind[0]!.toUpperCase()}${s.kind.slice(1)}: ${s.title}`, hint: s.kind === p.recommended ? 'recommended' : `${s.newCodePercent}% new code` })),
         { value: 'stop', label: 'Stop here' }], 'or type what to change');
       if ('text' in r) { prompt += `\n\nYour last proposal: ${JSON.stringify(p)}\nThe user wants this changed: ${r.text}`; continue; }
@@ -257,9 +298,11 @@ Leave out fork or compose only if no project fits. Name only repos from the list
   private get stack(): Stack { return this.state.proposal!.stacks.find((s) => s.kind === this.state.chosen)!; }
 
   private async blueprint(): Promise<void> {
-    let prompt = `Turn this into a build plan of small ordered tasks. Each task must leave the app working and have a test command that really proves it. The first task sets up the project and its test runner. Every command runs in a Linux container with the app at /app; no other services are running, so prefer SQLite or files over a database server. List anything that costs money or needs an account in paidServices, and avoid it where you can.\n\nBrief: ${JSON.stringify(this.state.brief)}\n\nStack: ${JSON.stringify(this.stack)}`;
+    const x = this.state.existing;
+    let prompt = x ? `Turn this change to an existing project into small ordered tasks: as few as possible, often just one. Each must leave the project working. Its test command must prove the new behaviour, using the project's own test tools; Rogue runs the existing tests after every task as well. Change only what the task needs, keep the project's style, and update its docs where they would become wrong. Commands run in the container described below. In files, list only those that are new or change.\n\nChange: ${JSON.stringify(this.state.brief)}\n\nProject: ${JSON.stringify(x.about)}\n\nWay chosen: ${JSON.stringify(this.stack)}\n\n${await overview(this.d.store.root)}` : `Turn this into a build plan of small ordered tasks. Each task must leave the app working and have a test command that really proves it. The first task sets up the project and its test runner. Every command runs in a Linux container with the app at /app; no other services are running, so prefer SQLite or files over a database server. List anything that costs money or needs an account in paidServices, and avoid it where you can.\n\nBrief: ${JSON.stringify(this.state.brief)}\n\nStack: ${JSON.stringify(this.stack)}`;
     for (;;) {
-      const b = await this.ask('Drawing the blueprint', 'blueprint', Blueprint, prompt);
+      const b: Blueprint = x ? { ...await this.ask('Planning the change', 'blueprint', ChangeBlueprint, prompt), image: x.about!.image, start: x.about!.start, health: x.about!.start ? x.about!.health : null }
+        : await this.ask('Drawing the blueprint', 'blueprint', Blueprint, prompt);
       const ok = new Set(this.stack.repos.map((r) => r.repo));
       const stray = [...new Set(b.tasks.flatMap((t) => t.borrow).filter((r) => !ok.has(r)))];
       for (const t of b.tasks) t.borrow = t.borrow.filter((r) => ok.has(r));
@@ -321,9 +364,51 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     mkdirSync(this.d.store.root, { recursive: true });
     await this.git.init();
     const { tasks } = this.state.blueprint!;
+    if (this.state.existing && !this.state.existing.baseline) await this.baseline(this.state.existing);
     if (this.state.taskBase) await this.recover();
+    if (!hasNotes(this.d.store.root)) {
+      writeAtomic(join(this.d.store.root, 'ROGUE.md'), firstNotes(this.state));
+      await this.git.commit('Add ROGUE.md');
+      this.d.ui.log('info', 'Wrote ROGUE.md: notes and rules for this project. Rogue reads it before every step, so add your own.');
+    }
     for (let i = 0; i < tasks.length; i++) if (this.state.tasks[i]!.status === 'todo') { this.d.between?.(); await this.task(i); }
     this.next('ship');
+  }
+
+  /** Try the project before changing it, so that what was already broken is not mistaken for damage. */
+  private async baseline(x: NonNullable<State['existing']>): Promise<void> {
+    const about = x.about!;
+    const bp = this.state.blueprint!;
+    const attempt = async (what: 'install' | 'test', label: string): Promise<{ ok: boolean; output: string }> => {
+      for (;;) {
+        if (!about[what]) return { ok: true, output: '' };
+        this.d.ui.busy(`${label}: ${about[what]}`);
+        const r = await this.d.sandbox.run(about[what], { signal: this.d.signal });
+        this.d.ui.busy(null);
+        if (this.d.signal.aborted) throw new Stopped();
+        if (r.code === 0) return { ok: true, output: '' };
+        this.d.ui.log('warn', r.output.trim().split('\n').slice(-12).join('\n'));
+        const p = await this.d.ui.pick(what === 'test' ? 'The existing tests fail before any change' : `Installing with \`${about.install}\` failed`, [
+          { value: 'go', label: 'Carry on anyway', hint: what === 'test' ? 'Rogue can then not tell if it breaks something they cover' : undefined }, { value: 'again', label: 'Try again' }, { value: 'stop', label: 'Stop here' }], 'or type the right command');
+        if ('text' in p) { about[what] = p.text; continue; }
+        if (p.value === 'stop') throw new Stopped();
+        if (p.value === 'go') return { ok: false, output: r.output.slice(-4000) };
+      }
+    };
+    await attempt('install', 'Installing');
+    const tests = await attempt('test', 'Testing the project as it is');
+    if (bp.health) {
+      this.d.ui.busy(`Starting the app: ${bp.start}`);
+      const r = await this.d.sandbox.run(healthCommand(bp.start, bp.health), { signal: this.d.signal, timeoutMs: 120_000 });
+      this.d.ui.busy(null);
+      if (r.code !== 0) { bp.health = null; this.d.ui.log('warn', 'The app does not start in the container, so Rogue will not check that at the end'); }
+    }
+    if (this.d.signal.aborted) throw new Stopped();
+    await this.git.settle();
+    x.baseline = { tests: about.test ? tests.ok : null, output: tests.output, flagged: packageLicenses(this.d.store.root).flatMap((p) => p.flagged) };
+    this.save();
+    if (x.baseline.tests) this.d.ui.log('ok', 'The existing tests pass. Rogue runs them again after every task.');
+    else if (!about.test) this.d.ui.log('info', 'This project has no tests, so only the new ones can show whether something breaks');
   }
 
   /** Rogue was closed halfway through a task. */
@@ -343,7 +428,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
   }
 
   private make(label: string, prompt: string, session?: string): Promise<{ session: string; summary: string }> {
-    let full = prompt;
+    let full = prompt + (session ? '' : projectNotes(this.d.store.root));
     return this.call(label, async (ctx) => {
       full += said(this.notes());
       const r = await this.d.engine.build({ root: this.d.store.root, prompt: full, session, tools: this.tools(), gate: this.gate, notes: this.notes }, ctx);
@@ -360,7 +445,8 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     this.state.taskBase = await this.git.head();
     this.state.borrowedBase = [...this.state.borrowed];
     this.save();
-    const first = `${title}\n${t.detail}\n\nBorrow from: ${t.borrow.join(', ') || 'nothing planned'}\nTest that must pass: ${t.test}\n\nBrief: ${JSON.stringify(this.state.brief)}\nArchitecture: ${bp.architecture}\nPlanned files: ${JSON.stringify(bp.files)}\nStack: ${JSON.stringify(this.stack)}\nAlready done: ${bp.tasks.filter((_, j) => this.state.tasks[j]!.status === 'done').map((x) => x.title).join('; ') || 'nothing yet'}`;
+    const x = this.state.existing;
+    const first = `${x ? `This is an existing project. Keep changes small, follow its style, and do not reformat or rewrite what the task does not need.\nProject: ${JSON.stringify(x.about)}\n${x.baseline?.tests === false ? `Its tests already failed before any change:\n${x.baseline.output}\n` : ''}\n` : ''}${title}\n${t.detail}\n\nBorrow from: ${t.borrow.join(', ') || 'nothing planned'}\nTest that must pass: ${t.test}\n\nBrief: ${JSON.stringify(this.state.brief)}\nArchitecture: ${bp.architecture}\nPlanned files: ${JSON.stringify(bp.files)}\nStack: ${JSON.stringify(this.stack)}\nAlready done: ${bp.tasks.filter((_, j) => this.state.tasks[j]!.status === 'done').map((x) => x.title).join('; ') || 'nothing yet'}`;
     let prompt = first;
     let session: string | undefined;
     for (let tries = 1; ; tries++) {
@@ -368,8 +454,14 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       // Said too late for the last tool call: act on it before testing.
       for (let late = this.notes(); late.length && !this.d.engine.scripted; late = this.notes()) session = (await this.make(title, late.join('\n'), session)).session;
       await this.d.ui.leftPlanMode();
-      this.d.ui.busy(`Testing: ${t.test}`);
-      const test = await this.d.sandbox.run(t.test, { signal: this.d.signal });
+      let command = t.test;
+      this.d.ui.busy(`Testing: ${command}`);
+      let test = await this.d.sandbox.run(command, { signal: this.d.signal });
+      if (test.code === 0 && x?.baseline?.tests && x.about!.test !== command && !this.d.signal.aborted) {
+        command = x.about!.test;
+        this.d.ui.busy(`Running the existing tests: ${command}`);
+        test = await this.d.sandbox.run(command, { signal: this.d.signal });
+      }
       this.d.ui.busy(null);
       if (this.d.signal.aborted) throw new Stopped();
       if (test.code === 0) {
@@ -380,7 +472,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
         return;
       }
       this.d.ui.log('warn', `Test failed (try ${tries}): ${test.output.trim().split('\n').slice(-6).join('\n')}`);
-      prompt = `The test \`${t.test}\` failed with exit code ${test.code}. Fix the cause.\n\n${test.output.slice(-8000)}`;
+      prompt = `The test \`${command}\` failed with exit code ${test.code}. ${command === t.test ? '' : 'These are the tests the project already had, and they passed before this change. '}Fix the cause.\n\n${test.output.slice(-8000)}`;
       if (tries < ATTEMPTS) continue;
 
       const r = await this.d.ui.pick(`"${t.title}" still fails after ${tries} tries`, [
@@ -399,7 +491,10 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     await this.needDocker();
     const bp = this.state.blueprint!;
     this.d.ui.busy('Running every test again');
+    const x = this.state.existing;
     const failed: string[] = [];
+    const old = x?.baseline?.tests ? x.about!.test : null;
+    if (old && (await this.d.sandbox.run(old, { signal: this.d.signal })).code !== 0) failed.push('the tests the project already had');
     for (const [i, t] of bp.tasks.entries()) {
       if (this.state.tasks[i]!.status !== 'done') continue;
       if ((await this.d.sandbox.run(t.test, { signal: this.d.signal })).code !== 0) failed.push(t.title);
@@ -418,11 +513,12 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       const pick = await this.d.ui.choose('The finished app has problems', [{ value: 'fix', label: 'Have Rogue fix it' }, { value: 'ship', label: 'Finish anyway' }, { value: 'stop', label: 'Stop here' }]);
       if (pick === 'stop') throw new Stopped();
       if (pick === 'fix') {
-        await this.make('Fixing the app', `The app is built but has problems. Fix them.\nFailing tests: ${bp.tasks.filter((t) => failed.includes(t.title)).map((t) => t.test).join('; ') || 'none'}\n${started === false ? `\`${bp.start}\` did not answer at http://127.0.0.1:${bp.health!.port}${bp.health!.path}` : ''}`);
+        await this.make('Fixing the app', `The app is built but has problems. Fix them.\nFailing tests: ${[...(old && failed[0] === 'the tests the project already had' ? [old] : []), ...bp.tasks.filter((t) => failed.includes(t.title)).map((t) => t.test)].join('; ') || 'none'}\n${started === false ? `\`${bp.start}\` did not answer at http://127.0.0.1:${bp.health!.port}${bp.health!.path}` : ''}`);
         await this.git.commit('Fix problems found before shipping');
         return; // the ship step runs again from the top
       }
     }
+    if (x) return this.handOver(x, failed.length);
     await this.make('Writing the README', `Write README.md for this app: what it does, how to install, start and test it, and its environment variables. Check the real files first. Point to BORROWED.md for credits. Start command: ${bp.start}. Change nothing else.`);
     const { kept, packages } = await writeCredits(this.d.store.root, this.state, this.d.src);
     await this.git.commit('Add README and credits');
@@ -436,6 +532,30 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       failed.length ? `${failed.length} tests fail` : 'All tests pass',
       started === null ? 'not a server, so no start check' : started ? 'it starts and answers' : 'it did not start',
       `${kept} borrowed file${kept === 1 ? '' : 's'} credited`, ...(skipped ? [`${skipped} tasks skipped`] : []), `$${this.state.spentUsd.toFixed(2)} spent`].join(' | '));
+    this.next('done');
+  }
+
+  /** An existing project gets its change as a branch. Nothing else in the user's folder is touched. */
+  private async handOver(x: NonNullable<State['existing']>, failing: number): Promise<void> {
+    const { root } = this.d.store;
+    if (this.state.borrowed.length) {
+      await writeCredits(root, this.state, this.d.src, { credits: await this.git.at(x.base, 'BORROWED.md'), notice: await this.git.at(x.base, 'NOTICE') });
+      await this.git.commit('Credit borrowed code');
+    }
+    const fresh = packageLicenses(root).flatMap((p) => p.flagged).filter((f) => !x.baseline?.flagged.includes(f));
+    if (fresh.length) this.d.ui.log('warn', `New packages with a license to look at: ${fresh.slice(0, 10).join(', ')}${fresh.length > 10 ? ` and ${fresh.length - 10} more` : ''}`);
+    const head = await this.git.head();
+    if (head === x.base || !await this.git.changed(x.base)) this.d.ui.log('warn', 'Nothing was changed, so there is no branch to look at');
+    else {
+      const into = await deliver(root, x);
+      x.delivered = head;
+      this.d.ui.log('doc', `# Changes\n\n${await this.git.changed(x.base)}`);
+      const skipped = this.state.tasks.filter((t) => t.status === 'skipped').length;
+      this.d.ui.log(failing || skipped || x.baseline?.tests === false ? 'warn' : 'ok', [
+        `The change is in ${x.origin}, on branch ${into}`, failing ? `${failing} tests fail` : x.baseline?.tests === false ? 'the new tests pass; the old ones failed before too and were not used' : 'All tests pass',
+        ...(this.state.borrowed.length ? [`${this.state.borrowed.length} borrowed files credited`] : []), ...(skipped ? [`${skipped} tasks skipped`] : []), `$${this.state.spentUsd.toFixed(2)} spent`].join(' | '));
+      this.d.ui.log('info', `Your files are as you left them. In your project, look with: git switch ${into}\nTo keep it, go back to ${x.from} and run: git merge ${into}`);
+    }
     this.next('done');
   }
 }

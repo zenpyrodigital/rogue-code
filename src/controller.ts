@@ -106,6 +106,8 @@ export class Controller implements UI {
     this.log('info', p ? 'Noted for later. This one needs one of the choices above.' : 'Noted. Rogue will use it at the next step.');
   }
   notes(): string[] { return this.queue.splice(0); }
+  /** Something the user already said, for the project that is about to open. */
+  later(text: string): void { this.queue.push(text); }
 
   /** Leave the current project: anything still waiting for the user ends with `Stopped`. */
   reset(): void {

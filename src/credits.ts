@@ -11,7 +11,7 @@ function status(root: string, b: Borrowed): 'as is' | 'adapted' | 'removed' {
 }
 
 /** Write BORROWED.md and NOTICE from Rogue's own records, not from anything the model says. */
-export async function writeCredits(root: string, state: State, src: Source): Promise<{ kept: number; packages: PackageReport[] }> {
+export async function writeCredits(root: string, state: State, src: Source, before = { credits: '', notice: '' }): Promise<{ kept: number; packages: PackageReport[] }> {
   const rows = state.borrowed.map((b) => ({ ...b, status: status(root, b) }));
   // A removed file may have been moved or merged into another, so its source stays credited.
   const repos = [...new Set(rows.map((r) => r.repo))].sort();
@@ -41,7 +41,9 @@ export async function writeCredits(root: string, state: State, src: Source): Pro
     md.push('');
   }
   md.push('');
-  writeAtomic(join(root, 'BORROWED.md'), md.join('\n'));
-  writeAtomic(join(root, 'NOTICE'), notice.join('\n'));
+  // An existing project may have these files already: add to them.
+  const add = (old: string, lines: string[]): string => (old ? `${old.trimEnd()}\n\n` : '') + lines.join('\n');
+  writeAtomic(join(root, 'BORROWED.md'), add(before.credits, md));
+  writeAtomic(join(root, 'NOTICE'), add(before.notice, notice));
   return { kept: rows.filter((r) => r.status !== 'removed').length, packages };
 }

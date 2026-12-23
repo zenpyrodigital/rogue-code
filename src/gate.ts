@@ -80,8 +80,8 @@ export class Gate {
   }
 }
 
-/** Files that Rogue writes itself, from its own records. */
-const RESERVED = new Set(['borrowed.md', 'notice']);
+/** Files that Rogue writes itself from its own records, and the user's notes. */
+const RESERVED = new Set(['borrowed.md', 'notice', 'rogue.md']);
 
 /**
  * Resolve a path the model gave and make sure it stays inside the app folder, symlinks included.
@@ -98,6 +98,6 @@ export function confine(root: string, path: string, write: boolean): string {
   const parts = rel.toLowerCase().split(sep);
   if (parts.includes('.git') || parts[0] === '.rogue') throw new Error(`${path} belongs to Rogue`);
   if (write && !rel) throw new Error('That is the app folder itself');
-  if (write && parts.length === 1 && RESERVED.has(basename(rel).toLowerCase())) throw new Error(`Rogue writes ${rel} itself`);
+  if (write && parts.length === 1 && RESERVED.has(basename(rel).toLowerCase())) throw new Error(basename(rel).toLowerCase() === 'rogue.md' ? 'Only the user changes ROGUE.md' : `Rogue writes ${rel} itself`);
   return real;
 }

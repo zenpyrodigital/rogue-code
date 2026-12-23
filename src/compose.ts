@@ -35,6 +35,7 @@ export const pasted = (text: string): string => text.replace(/\r\n?/g, '\n').rep
 export const COMMANDS: { name: string; arg?: string; help: string; where: 'home' | 'project' | 'both' }[] = [
   { name: 'setup', help: 'Choose your models and keys: single or evil mode', where: 'home' },
   { name: 'models', help: 'Show which models are in use', where: 'both' },
+  { name: 'open', arg: '<folder>', help: 'Change a project you already have', where: 'home' },
   { name: 'resume', help: 'Go back to an earlier project', where: 'home' },
   { name: 'scout', arg: '<words>', help: 'Find and vet projects without building', where: 'home' },
   { name: 'list', help: 'Show your list of open source projects', where: 'both' },

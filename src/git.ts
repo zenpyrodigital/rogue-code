@@ -1,25 +1,29 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { writeAtomic } from './store.js';
 
 const run = promisify(execFile);
 
+export const EXCLUDE = '.rogue/\nnode_modules/\n.venv/\n.cache/\n.DS_Store\n.env\n';
+
+/** Run git without hooks, so that nothing in a project can start a program. */
+export async function git(cwd: string, ...args: string[]): Promise<string> {
+  const { stdout } = await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false', ...args], { cwd, maxBuffer: 64 * 1024 * 1024 });
+  return stdout.trimEnd();
+}
+
 export class Git {
   constructor(private root: string) {}
 
-  private async git(...args: string[]): Promise<string> {
-    const { stdout } = await run('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false', ...args],
-      { cwd: this.root, maxBuffer: 64 * 1024 * 1024 });
-    return stdout.trim();
-  }
+  private git(...args: string[]): Promise<string> { return git(this.root, ...args); }
 
-  async init(): Promise<void> {
+  async init(message = 'Start project with Rogue Code'): Promise<void> {
     if (existsSync(join(this.root, '.git'))) return;
     await this.git('init', '-q');
-    writeAtomic(join(this.root, '.git', 'info', 'exclude'), '.rogue/\nnode_modules/\n.venv/\n.cache/\n.DS_Store\n.env\n');
-    await this.commit('Start project with Rogue Code');
+    writeAtomic(join(this.root, '.git', 'info', 'exclude'), EXCLUDE);
+    await this.commit(message);
   }
 
   /** A nested repository can carry config that makes git run programs, so refuse to touch one. */
@@ -40,6 +44,18 @@ export class Git {
   }
 
   head(): Promise<string> { return this.git('rev-parse', 'HEAD'); }
+
+  /** After a trial run: undo changes to the project's files, and ignore whatever the run left behind. */
+  async settle(): Promise<void> {
+    const left = (await this.git('ls-files', '-z', '--others', '--exclude-standard', '--directory')).split('\0').filter(Boolean);
+    const file = join(this.root, '.git', 'info', 'exclude');
+    if (left.length) writeAtomic(file, `${readFileSync(file, 'utf8')}${left.map((p) => `/${p.replace(/[\\*?[\]]/g, '\\$&')}`).join('\n')}\n`);
+    await this.git('reset', '-q', '--hard');
+  }
+
+  /** A file as it was at `sha`, or empty. */
+  at(sha: string, path: string): Promise<string> { return this.git('show', `${sha}:${path}`).catch(() => ''); }
+  changed(since: string): Promise<string> { return this.git('diff', '--stat=90', '--no-ext-diff', since, 'HEAD'); }
 
   /** Undo everything since `sha`. Ignored files, such as .env and installed packages, stay. */
   async rollback(sha: string): Promise<void> {

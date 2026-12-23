@@ -12,16 +12,18 @@ const SKIP = new Set(['.git', '.rogue', 'node_modules', '.venv', '.cache']);
 const MAX_FILES = 400;
 
 /** Every file in the app folder, without installed packages. Links are listed, never followed. */
-export function appFiles(root: string, under = ''): string[] {
+export function appFiles(root: string, under = '', max = MAX_FILES): string[] {
   const out: string[] = [];
   const walk = (dir: string): void => {
     for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (out.length >= MAX_FILES || SKIP.has(e.name.toLowerCase())) continue;
+      if (out.length >= max || SKIP.has(e.name.toLowerCase())) continue;
       if (e.isDirectory()) walk(join(dir, e.name)); else out.push(relative(root, join(dir, e.name)));
     }
   };
   walk(under ? confine(root, under, false) : root);
-  return out.sort();
+  out.sort();
+  if (max === MAX_FILES && out.length >= max) out.push('(there are more files: list one folder at a time)');
+  return out;
 }
 
 export function readApp(root: string, path: string, from = 1): string {
@@ -57,9 +59,9 @@ export function buildTools(job: BuildJob, ctx: CallContext): Tool[] {
     tool('read_file', 'Read a text file in the app.', z.object({ path: s, from: z.number().int().min(1).optional().describe('First line to read') }), async (a) => readApp(job.root, a.path, a.from)),
     tool('search', 'Find lines containing some text in the app.', z.object({ text: s.min(1) }), async (a) => {
       const hits: string[] = [];
-      for (const f of appFiles(job.root)) {
+      for (const f of appFiles(job.root, '', 20_000)) {
         let body: string;
-        try { body = readFileSync(confine(job.root, f, false), 'utf8'); } catch { continue; }
+        try { const p = confine(job.root, f, false); if (statSync(p).size > 1_000_000) continue; body = readFileSync(p, 'utf8'); } catch { continue; }
         if (!body.includes('\0')) body.split('\n').forEach((l, i) => { if (hits.length < 100 && l.includes(a.text)) hits.push(`${f}:${i + 1}: ${l.slice(0, 200)}`); });
       }
       return hits.join('\n') || 'Nothing found';
