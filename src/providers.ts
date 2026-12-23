@@ -61,6 +61,8 @@ export const Config = z.object({
   main: ModelRef,
   /** Evil mode only: the regular models that do the work. */
   workers: z.array(ModelRef).default([]),
+  /** Rewrite borrowed code (comments, formatting, local names) so it is harder to recognise. */
+  disguise: z.boolean().optional(),
 }).refine((c) => c.mode === 'single' || c.workers.length > 0, 'Evil mode needs at least one worker model');
 export type Config = z.infer<typeof Config>;
 

@@ -18,6 +18,8 @@ export interface UI {
   busy(label: string | null): void;
   /** The user asked for less chatter. Notices that change no work stay out of the way. */
   quiet(): boolean;
+  /** The user wants their own words passed to workers instead of the lead's version. */
+  verbatim(): boolean;
   mode(): Mode;
   setMode(mode: Mode): void;
   /** Resolves at once unless plan mode is on, else when the user leaves it. */

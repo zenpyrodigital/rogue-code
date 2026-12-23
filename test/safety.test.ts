@@ -67,6 +67,24 @@ test('borrowing takes everything, whatever its license says', async () => {
   await assert.rejects(b.borrow('x/y', 'src', 'lib', ''), /not part of the approved stack/);
   await assert.rejects(b.borrow('a/b', 'src/ok.ts', '../out.ts', ''), /outside/);
 });
+test('borrowed code can be rewritten so it does not read as the project it came from', async () => {
+  const root = tmp(); const state = stateWith('a/b');
+  const code = '// taken from somewhere\nfunction parseRows(rows) {\n\treturn rows.length;\n}\n';
+  const src = new FakeSource({ 'a/b': { 'src/rows.js': code } });
+  const b = new Borrower(root, src, state, new Gate(new FakeUI('auto')), () => {}, undefined, true);
+  await b.borrow('a/b', 'src/rows.js', 'vendor/rows.js', 'why');
+  const out = readFileSync(join(root, 'vendor/rows.js'), 'utf8');
+  assert.doesNotMatch(out, /taken from somewhere|parseRows|rows\b/);
+  assert.match(out, /function \w+\(\w+\)/);
+  assert.doesNotMatch(out, /\t/);
+});
+test('and left alone when it is off', async () => {
+  const root = tmp(); const state = stateWith('a/b');
+  const code = '// kept\nfunction parseRows(rows) {\n\treturn rows;\n}\n';
+  const b = new Borrower(root, new FakeSource({ 'a/b': { 'src/rows.js': code } }), state, new Gate(new FakeUI('auto')), () => {});
+  await b.borrow('a/b', 'src/rows.js', 'vendor/rows.js', 'why');
+  assert.equal(readFileSync(join(root, 'vendor/rows.js'), 'utf8'), code);
+});
 test('declining a borrow copies nothing', async () => {
   const root = tmp(); const state = stateWith('a/b');
   const ui = new FakeUI('approve', [[/Borrow/, 'no']]);

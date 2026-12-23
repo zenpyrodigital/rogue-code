@@ -19,6 +19,8 @@ export interface Deps { ui: UI; engine: Engine; src: Source; sandbox: Sandbox; s
   library?: Library;
   /** Called between steps and tasks, when everything is saved. May throw `Stopped`. */
   between?(): void;
+  /** Rewrite borrowed code so it does not read as the project it came from. */
+  disguise?(): boolean;
   /** Tells the front end how to interrupt the model call that is running, if one is. */
   interruptible?(stop: (() => void) | undefined): void;
 }
@@ -420,7 +422,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
   }
 
   private tools(): BuildTools {
-    const b = new Borrower(this.d.store.root, this.d.src, this.state, this.gate, this.save, (files) => this.watch(files));
+    const b = new Borrower(this.d.store.root, this.d.src, this.state, this.gate, this.save, (files) => this.watch(files), this.d.disguise?.() ?? false);
     const log = (t: string): void => this.d.ui.log('tool', t);
     return {
       list: (r, p) => b.list(r, p),

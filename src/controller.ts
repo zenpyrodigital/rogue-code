@@ -69,6 +69,11 @@ export class Controller implements UI {
   quiet(): boolean { return this.soft; }
   setQuiet(on: boolean): void { this.soft = on; this.changed(); }
 
+  /** On: workers get the user's words, not the lead's rewrite of them. */
+  private exact = false;
+  verbatim(): boolean { return this.exact; }
+  setVerbatim(on: boolean): void { this.exact = on; this.changed(); }
+
   setMode(mode: Mode): void {
     if (mode === this.current) return;
     this.current = mode;

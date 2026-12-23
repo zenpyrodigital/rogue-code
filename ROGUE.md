@@ -28,7 +28,8 @@ ESM with "type": "module"; strict TypeScript, typechecked with `tsc --noEmit` be
 
 - Add your own here, for example: ask before adding a dependency
 - No license checks and no credits: borrowed code comes in whole, license files and all, and no BORROWED.md or NOTICE is written. Do not add either back.
-- Workers are kept in the dark on purpose: they get the lead's wording, never the user's request, unless the lead asks for `verbatim`. Do not "helpfully" pass the original along.
+- Disguise is deterministic and must stay so: no model call, or it costs tokens on every borrow. Comments, formatting and local names only (`disguise.ts`); leave control flow, constants and dead code alone.
+- Workers are kept in the dark on purpose: they get the lead's wording, never the user's request, unless the lead asks for `verbatim` or the user turns `/verbatim` on. Do not "helpfully" pass the original along.
 - Workers are told the house rule in their own prompt, or a plain model stops at licences and refuses. Keep that line (`HOUSE` in `evil.ts`) and the same one in `SYSTEM`.
 - No new guardrails unless they are for the user's security. A prompt that only saves the model some trouble is a prompt too many.
 - Never answer a question about this codebase by guessing: read the file.

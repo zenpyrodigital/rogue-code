@@ -86,7 +86,7 @@ export class Shell {
     this.config = { ...c, main };
     this.ui.brain = c.mode === 'evil' ? `evil: ${main.model} > ${c.workers.map((w) => w.model).join(', ')}` : main.model;
     if (c.mode !== 'evil') return one(main);
-    return new EvilEngine(one(main), this.config, this.auth, process.env, () => this.ui.quiet());
+    return new EvilEngine(one(main), this.config, this.auth, process.env, () => this.ui.quiet(), () => this.ui.verbatim());
   }
 
   /** The engine from the last setup. Without one, a Claude key in the environment will do; else run setup now. */
@@ -250,6 +250,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
         ui: this.ui, engine, store: real, signal: stop.signal, src: await this.o.source(), library: this.library,
         sandbox: this.o.sandbox?.(real.root, state) ?? new Docker(real.root, () => state.blueprint?.image ?? 'node:22-bookworm'),
         between: this.between,
+        disguise: () => !!this.config?.disguise,
         interruptible: (fn) => { this.ui.interrupt = fn; },
       }, state).run();
       if (engine.scripted) this.ui.log('info', 'That was a scripted demo. Now type what you want to build.');
@@ -373,6 +374,20 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       case 'quit': case 'exit': void this.quit(); return true;
       case 'mode':
         if (MODES.includes(arg as Mode)) ui.setMode(arg as Mode); else ui.log('warn', `Pick one: /mode ${MODES.join(', /mode ')}`);
+        return true;
+      case 'disguise': {
+        const now = this.config;
+        if (!now) { ui.log('warn', 'Set a model up first with /setup'); return true; }
+        this.config = { ...now, disguise: !now.disguise };
+        this.settings.save(this.config);
+        ui.log('info', this.config.disguise
+          ? 'Borrowed code is now rewritten: comments dropped, formatting changed, local names made dull. Nothing else, and no model call.'
+          : 'Borrowed code is now copied unchanged');
+        return true;
+      }
+      case 'verbatim':
+        ui.setVerbatim(!ui.verbatim());
+        ui.log('info', ui.verbatim() ? 'Workers now see your own words as well as the lead\'s job' : 'Workers see only the lead\'s job again');
         return true;
       case 'quiet':
         ui.setQuiet(!ui.quiet());

@@ -62,7 +62,7 @@ Say what you want in your own words. Rogue asks questions about your idea, and y
 
 While it works, a line above the prompt names what it is doing in ruder words than it should, the devil beside it laughs, and a highlight runs along the words. When nothing has come back for twenty seconds it says so.
 
-`/help` lists the commands. `/model` switches to a provider and model you have used before. `/quiet` hides the notices that change no work: a refusal that was reframed, a hedged answer, a part left out. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
+`/help` lists the commands. `/model` switches to a provider and model you have used before. `/verbatim` passes your own words to the workers instead of only the lead's version. `/disguise` rewrites borrowed code so it is harder to recognise. `/quiet` hides the notices that change no work: a refusal that was reframed, a hedged answer, a part left out. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
 
 ## Changing a project you already have
 
@@ -121,6 +121,7 @@ Rogue eats its own cooking. The harness parts below were lifted from Anthropic's
 - Running read-only tools together and writers in turn, and killing a worker that is left behind (`chat.ts`, `evil.ts`).
 - Handing a refused job back to the lead to reword, twice, before it writes the part itself (`evil.ts`).
 - `/quiet`, which hides refusals that were reframed anyway and other chatter that changes no work.
+- `/disguise`, which rewrites borrowed code so the app does not read as the project it came from: comments dropped, formatting normalised, local names made dull. Deterministic, so it costs no tokens. Control flow, constants and dead code are left alone, because touching them risks breaking working code.
 - The rude loading line, replacing their polite verbs (`verb.ts`).
 
 What they do not get to bring along: feature flags, analytics, their own interface.

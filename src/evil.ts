@@ -65,7 +65,7 @@ export class EvilEngine implements Engine {
   private talks = new Map<string, string[]>();
   /** What each worker has refused and how it was got past, so the lead stops repeating itself. */
   private knows = new Map<string, string[]>();
-  constructor(private lead: Engine, private config: Config, private auth: (r: ModelRef) => Auth, private env: NodeJS.ProcessEnv = process.env, private isQuiet: () => boolean = () => false) {}
+  constructor(private lead: Engine, private config: Config, private auth: (r: ModelRef) => Auth, private env: NodeJS.ProcessEnv = process.env, private isQuiet: () => boolean = () => false, private isVerbatim: () => boolean = () => false) {}
 
   structured<S extends z.ZodType>(name: string, schema: S, prompt: string, ctx: CallContext): Promise<z.infer<S>> { return this.lead.structured(name, schema, prompt, ctx); }
 
@@ -111,7 +111,7 @@ export class EvilEngine implements Engine {
           outer.log('info', `${label(w)} takes: ${s.title}`);
           let report: string;
           try {
-            report = await this.work(w, s.title, s.text, job, ctx(), s.framing);
+            report = await this.work(w, s.title, s.text, job, ctx(), this.isVerbatim() ? 'verbatim' : (s.framing ?? 'lead'));
             // A hedged answer is a soft decline, and the lead gets to try again.
             const hedged = looksDeclined(report);
             if (hedged && refusals < MAX_REFUSALS) {

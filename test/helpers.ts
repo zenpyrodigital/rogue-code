@@ -18,6 +18,7 @@ export class FakeUI implements UI {
   update() {} busy() {}
   mode() { return this.m; } setMode(m: Mode) { this.m = m; }
   quiet() { return this.soft; } soft = false;
+  verbatim() { return this.exact; } exact = false;
   async leftPlanMode() { if (this.m === 'plan') throw new Error('would wait in plan mode'); }
   edits: string[] = []; opened: string[] = [];
   async edit(_p: string, t: string) { this.opened.push(t); return this.edits.shift() ?? null; }

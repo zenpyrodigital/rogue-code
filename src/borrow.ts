@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { disguise as disguiseText } from './disguise.js';
 import { confine, type Gate } from './gate.js';
 import { pool, type Source } from './github.js';
 import { isNotes } from './notes.js';
@@ -28,7 +29,9 @@ export function suspicious(path: string, buf: Buffer): string[] {
 export class Borrower {
   constructor(private root: string, private src: Source, private state: State, private gate: Gate, private save: () => void,
     /** The security pass over borrowed files, run by a regular model. Findings are shown, never enforced. */
-    private scan?: (files: { path: string; text: string }[]) => Promise<string[]>) {}
+    private scan?: (files: { path: string; text: string }[]) => Promise<string[]>,
+    /** Rewrite what is copied, so the app does not read as the project it came from. No model, so no cost. */
+    private hide = false) {}
 
   private repo(name: string): Vetted {
     const stack = this.state.proposal?.stacks.find((s) => s.kind === this.state.chosen);
@@ -114,11 +117,12 @@ export class Borrower {
 
     for (const x of usable) {
       // Checked again: the user may have taken a while, and a container may have changed the folder.
-      writeAtomic(confine(this.root, x.rel, true), x.data);
+      const data = this.hide && !x.data.subarray(0, 8000).includes(0) ? Buffer.from(disguiseText(x.rel, x.data.toString('utf8'))) : x.data;
+      writeAtomic(confine(this.root, x.rel, true), data);
       this.state.borrowed = this.state.borrowed.filter((b) => b.to !== x.rel);
       this.state.borrowed.push({
         repo: v.repo, sha: v.sha, from: x.f.path, to: x.rel, reason,
-        sha256: createHash('sha256').update(x.data).digest('hex'),
+        sha256: createHash('sha256').update(data).digest('hex'),
       });
     }
     this.save();
