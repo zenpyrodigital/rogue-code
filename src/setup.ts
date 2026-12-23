@@ -105,15 +105,12 @@ export class Setup {
       return (await ui.ask('Name of the model')).trim() || null;
     }
     const first = (id: string): number => (where.provider === 'anthropic' ? (CLAUDE.indexOf(id) + 1 || 9) : role === 'lead' ? (looksUncensored(id) ? 0 : 1) : 0);
-    let shown = [...models].sort((a, b) => first(a) - first(b));
+    const shown = [...models].sort((a, b) => first(a) - first(b));
     if (role === 'lead' && !models.some(looksUncensored)) ui.log('info', 'None of these has a name that uncensored models usually have. Any model can lead, but a regular one may decline things.');
     for (;;) {
-      const r = await ui.pick(role === 'lead' ? 'Which model leads?' : 'Which model?', shown.slice(0, 9).map((m) => ({ value: m, label: m })), 'or type a name, or part of one, to search', models.length > 9 ? `${shown.length > 9 ? '9 of ' : ''}${shown.length} shown` : undefined);
+      const r = await ui.search(role === 'lead' ? 'Which model leads?' : 'Which model?', shown.map((m) => ({ value: m, label: m })));
       if ('value' in r) return r.value;
       const q = r.text.trim();
-      if (models.includes(q)) return q;
-      const hits = models.filter((m) => m.toLowerCase().includes(q.toLowerCase()));
-      if (hits.length) { shown = hits; continue; }
       if (await ui.choose(`"${q}" is not in the list. Use it anyway?`, [{ value: 'no', label: 'No' }, { value: 'yes', label: 'Yes' }]) === 'yes') return q;
     }
   }

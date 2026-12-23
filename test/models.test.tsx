@@ -40,7 +40,8 @@ beforeEach(() => { seen.length = 0; });
 
 const ref = (model: string): ModelRef => ({ provider: 'custom', baseUrl: base, model });
 const auth = (key: string | null = 'k') => ({ key: async () => key, reject: () => {} });
-const ctx = (signal = new AbortController().signal): CallContext & { logs: string[] } => { const logs: string[] = []; return { logs, budgetUsd: 5, signal, spent: () => {}, log: (_k, t) => { logs.push(t); } }; };
+let wrote = 0;
+const ctx = (signal = new AbortController().signal): CallContext & { logs: string[] } => { const logs: string[] = []; wrote = 0; return { logs, tokens: (n) => { wrote += n; }, budgetUsd: 5, signal, spent: () => {}, log: (_k, t) => { logs.push(t); } }; };
 const call = (name: string, args: unknown) => ({ id: `c${Math.random()}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
 const tools = (ran: string[] = []): BuildTools => ({ run: async (c) => { ran.push(c); return 'exit 0'; }, list: async () => '', read: async () => '', borrow: async () => '', decide: async () => '' });
 const last = (b: any): string => String(b.messages.at(-1).content);
@@ -48,7 +49,7 @@ const last = (b: any): string => String(b.messages.at(-1).content);
 test('structured answers: steps down to a format the server knows, and fixes bad ones', async () => {
   answer = (b, n) => (b.response_format?.type === 'json_schema' ? { status: 400, error: 'unknown format' } : n === 2 ? { content: 'Sure! {"ok": "maybe"}' } : { content: '<think>{"ok":false}</think>```json\n{"ok": true}\n```' });
   assert.deepEqual(await new ChatEngine(ref('m'), auth()).structured('a check', z.object({ ok: z.boolean() }), 'go', ctx()), { ok: true });
-  assert.equal(seen.length, 3); assert.equal(seen[1]!.body.response_format.type, 'json_object'); assert.match(last(seen[2]!.body), /not usable/);
+  assert.equal(seen.length, 3); assert.equal(seen[1]!.body.response_format.type, 'json_object'); assert.match(last(seen[2]!.body), /not usable/); assert.equal(wrote, 200);
   assert.equal(parseJson('nope'), undefined);
 });
 test('a chat model works through the same gate: escapes fail, edits are asked for', async () => {
@@ -138,9 +139,9 @@ test('the wizard: wrong key, evil mode, saved for next time, then used', async (
   await pick(/uncensored lead model/, 'Custom'); await sees(/Address of the endpoint/); await type(base);
   await pick(/need a key/, 'Yes'); await sees(/API key for/); await type('bad'); await sees(/did not accept the key/); await pick(/What now/, 'Enter another');
   await sees(/API key for/); await type('secret-123'); await pick(/Save this key/, 'Yes');
-  await sees(/Which model leads/); assert.equal(c.prompts[0]!.choices[0]!.label, 'dolphin-8b'); await type('1');
+  await sees(/Which model leads/); assert.equal(c.prompts[0]!.choices[0]!.label, 'dolphin-8b'); await type('');
   await pick(/regular model for the work/, 'Custom'); await sees(/Address of the endpoint/); await type(base); await pick(/Use the key you already have/, 'Yes');
-  await sees(/Which model\?/); await type('plain'); await sees(/plain-7b/); await type('1');
+  await sees(/Which model\?/); await type('plain');
   await pick(/Add another/, 'No'); await sees(/Evil mode: dolphin-8b/); await sees(/Muahaha/); await sees(/evil: dolphin-8b > plain-7b/);
   assert.ok(!screen().includes('secret-123') && !c.lines.some((l) => l.text.includes('secret-123')));
   assert.equal(seen.at(-1)!.key, 'secret-123'); assert.equal(seen.at(-1)!.body.model, 'dolphin-8b');

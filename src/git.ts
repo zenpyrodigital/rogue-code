@@ -14,15 +14,21 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
   return stdout.trimEnd();
 }
 
+export async function gitBytes(cwd: string, ...args: string[]): Promise<Buffer> {
+  return (await run('git', args, { cwd, maxBuffer: 256 * 1024 * 1024, encoding: 'buffer' })).stdout;
+}
+
 export class Git {
   constructor(private root: string) {}
 
   private git(...args: string[]): Promise<string> { return git(this.root, ...args); }
 
   async init(message = 'Start project with Rogue Code'): Promise<void> {
-    if (existsSync(join(this.root, '.git'))) return;
-    await this.git('init', '-q');
-    writeAtomic(join(this.root, '.git', 'info', 'exclude'), EXCLUDE);
+    const file = join(this.root, '.git', 'info', 'exclude');
+    if (!existsSync(join(this.root, '.git'))) await this.git('init', '-q');
+    // An app may be built in a folder where git was only just started.
+    else if (await this.head().then(() => true, () => false)) return;
+    writeAtomic(file, `${existsSync(file) ? `${readFileSync(file, 'utf8').trimEnd()}\n` : ''}${EXCLUDE}`);
     await this.commit(message);
   }
 
@@ -43,7 +49,7 @@ export class Git {
     return this.head();
   }
 
-  head(): Promise<string> { return this.git('rev-parse', 'HEAD'); }
+  head(): Promise<string> { return this.git('rev-parse', '--verify', '-q', 'HEAD'); }
 
   /** After a trial run: undo changes to the project's files, and ignore whatever the run left behind. */
   async settle(): Promise<void> {
@@ -55,7 +61,7 @@ export class Git {
 
   /** A file as it was at `sha`, or empty. */
   at(sha: string, path: string): Promise<string> { return this.git('show', `${sha}:${path}`).catch(() => ''); }
-  changed(since: string): Promise<string> { return this.git('diff', '--stat=90', '--no-ext-diff', since, 'HEAD'); }
+  changed(since: string, files: string[]): Promise<string> { return this.git('--literal-pathspecs', 'diff', '--stat=90', '--no-ext-diff', since, 'HEAD', '--', ...files); }
 
   /** Undo everything since `sha`. Ignored files, such as .env and installed packages, stay. */
   async rollback(sha: string): Promise<void> {

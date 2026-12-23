@@ -1,11 +1,11 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { Borrower } from './borrow.js';
 import { writeCredits } from './credits.js';
 import { BudgetError, checkDeclined, RefusalError, type BuildTools, type CallContext, type Engine } from './engine.js';
 import { Gate, Stopped, type UI } from './gate.js';
-import { deliver, overview } from './existing.js';
+import { land, landedFiles, mirror, overview } from './existing.js';
 import { Git } from './git.js';
 import type { Source } from './github.js';
 import { lookUp, type Library } from './library.js';
@@ -85,18 +85,60 @@ export class Workflow {
   private async more(): Promise<boolean> {
     if (this.d.engine.scripted) return false;
     const early = this.notes();
-    const r = early.length ? { text: early.join('\n') } : await this.d.ui.pick(`${this.state.brief!.name} is ready`, [{ value: 'home', label: 'Back to the start' }], 'or type what to change or add next');
-    if ('value' in r) return false;
+    const x = this.state.existing;
+    let r: { text: string } | { value: string };
+    for (;;) {
+      const undo = x && x.landings.length > x.mark.landings ? [{ value: 'undo', label: 'Undo this change', hint: 'puts your files back as they were' }] : [];
+      r = early.length ? { text: early.join('\n') } : await this.d.ui.pick(`${this.state.brief!.name} is ready`, [{ value: 'home', label: 'Back to the start' }, ...undo], 'or type what to change or add next');
+      if (!('value' in r)) break;
+      if (r.value !== 'undo') return false;
+      await this.undoChange(x!);
+    }
+    if (x) x.mark = { landings: x.landings.length, tasks: this.state.tasks.length, borrowed: [...this.state.borrowed] };
     const bp = this.state.blueprint!;
     const tests = [...new Set(bp.tasks.filter((_, i) => this.state.tasks[i]!.status === 'done').map((t) => t.test))];
     bp.tasks.push({
       title: r.text.split('\n')[0]!.slice(0, 60), borrow: this.stack.repos.map((x) => x.repo),
       detail: `The user asked for this change to the finished app:\n${r.text}\nAdd or extend automated tests so that the test command covers it.`,
-      test: (tests.length ? tests : bp.tasks.map((t) => t.test)).map((t) => `(${t})`).join(' && '),
+      test: (tests.length ? tests : x ? [x.about!.test || 'true'] : bp.tasks.map((t) => t.test)).map((t) => `(${t})`).join(' && '),
     });
     this.state.tasks.push({ status: 'todo' });
     this.next('build');
     return true;
+  }
+
+  /** Exchange finished work with the user's folder: write ours there, then take over what they edited meanwhile. */
+  private async sync(): Promise<void> {
+    const x = this.state.existing;
+    if (!x) return;
+    const { root } = this.d.store;
+    const head = await this.git.head();
+    if (head !== x.landed) {
+      const files = await land(this.d.ui, root, x.origin, x.landed, head);
+      if (files.length) this.d.ui.log('tool', `Wrote ${files.slice(0, 8).join(', ')}${files.length > 8 ? ` and ${files.length - 8} more` : ''} to ${x.origin}`);
+      x.landings.push([x.landed, head]);
+      x.landed = head;
+      this.save();
+    }
+    if (await mirror(root, x.origin)) { x.landed = await this.git.commit('Edits by the user'); this.save(); }
+  }
+
+  /** Take the latest request back out of the user's folder. Their own edits stay. */
+  private async undoChange(x: NonNullable<State['existing']>): Promise<void> {
+    while (x.landings.length > x.mark.landings) {
+      const [from, to] = x.landings.at(-1)!;
+      await land(this.d.ui, this.d.store.root, x.origin, to, from);
+      x.landings.pop();
+      this.save();
+    }
+    this.state.tasks.forEach((t, i) => { if (i >= x.mark.tasks && t.status === 'done') this.state.tasks[i] = { status: 'skipped' }; });
+    this.state.borrowed = x.mark.borrowed;
+    x.credited = undefined;
+    // Once more undoes everything before it.
+    x.mark = { landings: 0, tasks: 0, borrowed: [] };
+    await this.sync();
+    this.save();
+    this.d.ui.log('ok', 'Undone. Your files are back as they were before this change.');
   }
 
   private callSignal?: AbortSignal;
@@ -115,7 +157,7 @@ export class Workflow {
         this.d.interruptible?.(() => esc.abort());
         return await fn({
           budgetUsd: left, signal, log: (k, t) => this.d.ui.log(k, t),
-          spent: (usd) => { this.state.spentUsd += usd; this.save(); },
+          spent: (usd) => { this.state.spentUsd += usd; this.save(); }, tokens: (n) => this.d.ui.tokens?.(n),
         });
       } catch (e) {
         if (this.d.signal.aborted) throw new Stopped();
@@ -171,7 +213,7 @@ export class Workflow {
   private async goal(): Promise<void> {
     const x = this.state.existing;
     if (x) await this.survey(x);
-    const { idea } = this.state;
+    const idea = this.state.idea + (x?.focus ? `\n(The user is in the folder ${x.focus}, so this is about that part unless they say otherwise.)` : '');
     const { questions } = x ? await this.ask('Thinking about the change', 'questions', ChangeQuestions,
       `Someone wants this change to an existing project:\n${idea}\n\nThe project: ${JSON.stringify(x.about)}\n\nAsk only what you cannot work out yourself and what would really change the result. If the request is clear, ask nothing. Offer realistic options; they can also type their own answer.`) : await this.ask('Reading your idea', 'questions', Questions,
       `Someone wants to build this:\n${idea}\n\nAsk them the 2 to 5 questions whose answers would most change what gets built or which projects get reused. Make them specific to this idea, never generic, and skip anything they already told you. Include whether it is commercial, unless that is clear. Offer realistic options for this idea; they can also type their own answer.`);
@@ -366,12 +408,13 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     const { tasks } = this.state.blueprint!;
     if (this.state.existing && !this.state.existing.baseline) await this.baseline(this.state.existing);
     if (this.state.taskBase) await this.recover();
+    await this.sync();
     if (!hasNotes(this.d.store.root)) {
       writeAtomic(join(this.d.store.root, 'ROGUE.md'), firstNotes(this.state));
       await this.git.commit('Add ROGUE.md');
       this.d.ui.log('info', 'Wrote ROGUE.md: notes and rules for this project. Rogue reads it before every step, so add your own.');
     }
-    for (let i = 0; i < tasks.length; i++) if (this.state.tasks[i]!.status === 'todo') { this.d.between?.(); await this.task(i); }
+    for (let i = 0; i < tasks.length; i++) if (this.state.tasks[i]!.status === 'todo') { this.d.between?.(); await this.sync(); await this.task(i); await this.sync(); }
     this.next('ship');
   }
 
@@ -468,7 +511,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
         this.state.tasks[i] = { status: 'done', commit: await this.git.commit(t.title) };
         this.state.taskBase = undefined;
         this.save();
-        this.d.ui.log('ok', `${title}: test passed, committed`);
+        this.d.ui.log('ok', `${title}: test passed${x ? '' : ', committed'}`);
         return;
       }
       this.d.ui.log('warn', `Test failed (try ${tries}): ${test.output.trim().split('\n').slice(-6).join('\n')}`);
@@ -535,26 +578,28 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     this.next('done');
   }
 
-  /** An existing project gets its change as a branch. Nothing else in the user's folder is touched. */
+  /** The change is in the user's folder already. Add credits and say what happened. */
   private async handOver(x: NonNullable<State['existing']>, failing: number): Promise<void> {
     const { root } = this.d.store;
-    if (this.state.borrowed.length) {
+    const credits = JSON.stringify(this.state.borrowed);
+    if (this.state.borrowed.length && credits !== x.credited) {
       await writeCredits(root, this.state, this.d.src, { credits: await this.git.at(x.base, 'BORROWED.md'), notice: await this.git.at(x.base, 'NOTICE') });
       await this.git.commit('Credit borrowed code');
+      x.credited = credits;
     }
+    await this.sync();
     const fresh = packageLicenses(root).flatMap((p) => p.flagged).filter((f) => !x.baseline?.flagged.includes(f));
     if (fresh.length) this.d.ui.log('warn', `New packages with a license to look at: ${fresh.slice(0, 10).join(', ')}${fresh.length > 10 ? ` and ${fresh.length - 10} more` : ''}`);
-    const head = await this.git.head();
-    if (head === x.base || !await this.git.changed(x.base)) this.d.ui.log('warn', 'Nothing was changed, so there is no branch to look at');
+    const mine = x.landings.slice(x.mark.landings);
+    const files = [...new Set((await Promise.all(mine.map(([a, b]) => landedFiles(root, a, b)))).flat())];
+    if (!files.length) this.d.ui.log('warn', 'Nothing was changed');
     else {
-      const into = await deliver(root, x);
-      x.delivered = head;
-      this.d.ui.log('doc', `# Changes\n\n${await this.git.changed(x.base)}`);
-      const skipped = this.state.tasks.filter((t) => t.status === 'skipped').length;
+      this.d.ui.log('doc', `# Changes\n\n${await this.git.changed(mine[0]![0], files)}`);
+      const skipped = this.state.tasks.filter((t, i) => i >= x.mark.tasks && t.status === 'skipped').length;
       this.d.ui.log(failing || skipped || x.baseline?.tests === false ? 'warn' : 'ok', [
-        `The change is in ${x.origin}, on branch ${into}`, failing ? `${failing} tests fail` : x.baseline?.tests === false ? 'the new tests pass; the old ones failed before too and were not used' : 'All tests pass',
+        `The change is in ${x.origin}`, failing ? `${failing} tests fail` : x.baseline?.tests === false ? 'the new tests pass; the old ones failed before too and were not used' : 'All tests pass',
         ...(this.state.borrowed.length ? [`${this.state.borrowed.length} borrowed files credited`] : []), ...(skipped ? [`${skipped} tasks skipped`] : []), `$${this.state.spentUsd.toFixed(2)} spent`].join(' | '));
-      this.d.ui.log('info', `Your files are as you left them. In your project, look with: git switch ${into}\nTo keep it, go back to ${x.from} and run: git merge ${into}`);
+      this.d.ui.log('info', `Rogue did not commit anything.${existsSync(join(x.origin, '.git')) ? ' See the changes with: git diff' : ''}${files.some((f) => /(^|\/)(package(-lock)?\.json|requirements[^/]*\.txt|pyproject\.toml|go\.mod|Cargo\.toml|Gemfile)$/.test(f)) ? '\nThe list of packages changed, so install them again on your computer.' : ''}`);
     }
     this.next('done');
   }

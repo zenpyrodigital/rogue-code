@@ -30,7 +30,7 @@ async function work(j: WorkerStart): Promise<void> {
   let notes: string[] = [];
   const poll = setInterval(() => void ask<string[]>({ what: 'notes' }).then((x) => { notes.push(...x); }, () => {}), 1000);
   const ctx: CallContext = {
-    budgetUsd: j.budgetUsd, signal: stop.signal, spent: (usd) => say({ t: 'spent', usd }),
+    budgetUsd: j.budgetUsd, signal: stop.signal, spent: (usd) => say({ t: 'spent', usd }), tokens: (n) => say({ t: 'tokens', n }),
     log: (kind, text) => say({ t: 'log', kind, text }),
   };
   try {

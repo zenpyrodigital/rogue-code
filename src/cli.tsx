@@ -23,7 +23,7 @@ const HELP = `Rogue Code: build new apps from open source projects, with every b
   rogue                                  Open Rogue and type what you want to build
   rogue "a self-hosted booking system"   The same, with your first message
   rogue setup                            Choose your models and keys: single or evil mode
-  rogue open [folder]                    Change a project you already have
+  rogue open [folder]                    Change a project in another folder
   rogue resume [folder]                  Carry on where you stopped
   rogue status [folder]                  Show progress
   rogue scout "booking calendar"         Find and vet projects only (no API key needed)

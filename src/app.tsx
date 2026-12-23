@@ -1,7 +1,7 @@
 import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from 'ink';
 import type { OnResized } from './resize.js';
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { COMMANDS, draft, insert, pasted, press, type Draft } from './compose.js';
+import { COMMANDS, draft, insert, matches, PAGE, pasted, press, type Draft } from './compose.js';
 import { Banner, Laughing } from './logo.js';
 import type { Controller, LogLine, Prompt } from './controller.js';
 import type { LogKind } from './gate.js';
@@ -30,6 +30,20 @@ function Line({ l }: { l: LogLine }) {
   return <Box paddingRight={2}><Box width={2} flexShrink={0}><Text color={k.color}>{k.mark}</Text></Box><Text color={k.color} dimColor={k.dim}>{l.text}</Text></Box>;
 }
 
+/** One page of a long list. */
+function SearchBox({ p, at, typed }: { p: Prompt; at: number; typed: string }) {
+  const hits = matches(p.choices, typed);
+  const page = Math.floor(at / PAGE);
+  const pages = Math.ceil(hits.length / PAGE);
+  return (
+    <Box flexDirection="column" marginBottom={1} paddingX={1}>
+      <Text bold>{p.title}</Text>
+      {hits.slice(page * PAGE, (page + 1) * PAGE).map((c, i) => { const on = page * PAGE + i === at; return <Text key={c.value} color={on ? 'green' : undefined}>{on ? '❯' : ' '} {c.label}{c.hint ? <Text dimColor>  {c.hint}</Text> : null}</Text>; })}
+      <Text dimColor>{hits.length === 0 ? 'Nothing matches. Enter uses the name as you typed it.' : `${pages > 1 ? `Page ${page + 1} of ${pages}, ← → to switch | ` : ''}${typed.trim() ? `${hits.length} of ${p.choices.length} match` : `${hits.length} in all`} | type to search`}</Text>
+    </Box>
+  );
+}
+
 function PromptBox({ p, at, dim }: { p: Prompt; at: number; dim: boolean }) {
   return (
     <Box flexDirection="column" marginBottom={1} paddingX={1}>
@@ -49,8 +63,10 @@ function Composer({ c, color }: { c: Controller; color: string }) {
   const [back, setBack] = useState(0);
   // Keys can arrive faster than redraws, so handlers read the newest draft from here.
   const now = useRef(d);
-  const set = (x: Draft): void => { now.current = x; setDraft(x); };
-  useEffect(() => { setAt(0); setBack(0); if (p?.initial) set(draft(p.initial)); }, [p?.id]);
+  const row = useRef(0);
+  const go = (n: number): void => { row.current = n; setAt(n); };
+  const set = (x: Draft): void => { if (p?.search && x.v !== now.current.v) go(0); now.current = x; setDraft(x); };
+  useEffect(() => { go(0); setBack(0); if (p?.initial) set(draft(p.initial)); }, [p?.id]);
 
   const here = c.state ? 'project' : 'home';
   const typed = /^\/([a-z]*)$/.exec(d.v);
@@ -69,10 +85,18 @@ function Composer({ c, color }: { c: Controller; color: string }) {
     const cur = now.current;
     if (key.escape) { if (cur.v) set(draft()); else if (c.escape) c.escape(); else if (!p) c.interrupt?.(); return; }
     if (key.tab) { if (!key.shift && chosen) set(draft(`/${chosen.name} `)); return; }
+    if (p?.search && !found.length) {
+      const hits = matches(p.choices, cur.v);
+      const [n, last] = [row.current, hits.length - 1];
+      if (key.upArrow || key.downArrow) return hits.length ? go((n + (key.upArrow ? last : 1)) % hits.length) : undefined;
+      if (key.leftArrow || key.pageUp) return go(Math.max(0, (Math.floor(n / PAGE) - 1) * PAGE));
+      if (key.rightArrow || key.pageDown) { const to = (Math.floor(n / PAGE) + 1) * PAGE; return to <= last ? go(to) : undefined; }
+      if (key.return && !cur.v.startsWith('/') && hits[n]) { const { value } = hits[n]; set(draft()); return p.done({ value }); }
+    }
     if (key.upArrow || key.downArrow) {
       const step = key.upArrow ? -1 : 1;
       if (found.length) return setCmd((x) => (Math.min(x, found.length - 1) + step + found.length) % found.length);
-      if (p?.choices.length && !cur.v) return setAt((x) => (x + step + p.choices.length) % p.choices.length);
+      if (p?.choices.length && !cur.v) return go((row.current + step + p.choices.length) % p.choices.length);
       const n = Math.min(c.history.length, Math.max(0, back - step));
       if (p?.secret || n === back) return;
       setBack(n);
@@ -82,7 +106,7 @@ function Composer({ c, color }: { c: Controller; color: string }) {
     if (next !== 'send') return set(next);
     if (chosen) return chosen.arg ? set(draft(`/${chosen.name} `)) : send(`/${chosen.name}`);
     if (cur.v.trim()) return send(cur.v);
-    if (p?.choices.length) p.done({ value: p.choices[at]!.value });
+    if (p?.choices.length) p.done({ value: p.choices[row.current]!.value });
   });
   usePaste((t) => set(insert(now.current, pasted(t))));
 
@@ -91,7 +115,7 @@ function Composer({ c, color }: { c: Controller; color: string }) {
   const hint = p ? p.hint ?? 'choose with ↑ ↓ and Enter' : c.interrupt ? 'type to steer, Esc to interrupt' : 'type to steer';
   return (
     <>
-      {p?.title ? <PromptBox p={p} at={at} dim={d.v !== ''} /> : null}
+      {p?.search ? <SearchBox p={p} at={at} typed={d.v} /> : p?.title ? <PromptBox p={p} at={at} dim={d.v !== ''} /> : null}
       <Box borderStyle="single" borderLeft={false} borderRight={false} borderColor={color} paddingX={1}>
         <Text color={color}>› </Text>
         {shown ? <Text>{shown.slice(0, d.at)}<Text inverse>{under === undefined || under === '\n' ? ' ' : under}</Text>{under === '\n' ? '\n' : ''}{shown.slice(d.at + 1)}</Text>
@@ -132,7 +156,7 @@ export function App({ c, onQuit, onResized, columns = 80, color = true }: { c: C
     <>
       <Static key={drawn} items={[BANNER, ...c.lines]}>{(l) => (l === BANNER ? <Banner key={l.id} columns={drawn ? size.columns : columns} color={color} /> : <Line key={l.id} l={l} />)}</Static>
       <Box flexDirection="column" marginTop={1}>
-        {!p && c.working ? <Laughing key={c.working} label={c.working} color={color} /> : null}
+        {!p && c.working ? <Laughing key={c.working} label={c.working} color={color} work={c.work} /> : null}
         <Composer c={c} color={MODE_COLOR[mode]} />
         {c.state ? <Rail s={c.state} /> : null}
         <Text><Text color={MODE_COLOR[mode]} bold>{mode.toUpperCase()}</Text><Text dimColor> {MODE_HINT[mode]} | Shift+Tab to switch | / for commands{c.state ? ` | $${c.state.spentUsd.toFixed(2)} of $${c.state.budgetUsd.toFixed(2)}` : ''} | Ctrl+C to quit{c.brain ? ` | ${c.brain}` : ''}</Text></Text>

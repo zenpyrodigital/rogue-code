@@ -142,14 +142,20 @@ export interface Borrowed {
 
 export interface TaskState { status: 'todo' | 'done' | 'skipped'; commit?: string }
 
-/** A project that Rogue did not start. Rogue works in a copy of it. */
+/** A project that Rogue did not start. Rogue tries things out in a copy, and writes what passes to the user's folder. */
 export interface Existing {
-  /** The user's own folder, which only ever receives a branch. */
+  /** The user's own folder. */
   origin: string;
-  /** Branch in the copy, and what the project was on when it was copied. */
-  branch: string; from: string; base: string;
-  /** Name the branch got in the project, and the commit that was put there. */
-  into?: string; delivered?: string;
+  /** The part of it they were in, or empty. */
+  focus: string;
+  /** Commits in the copy: the start, and the last one whose files are in the user's folder. */
+  base: string; landed: string;
+  /** Every step written to the user's folder, from and to, so that it can be undone. */
+  landings: [string, string][];
+  /** How far things were when the latest request began. */
+  mark: { landings: number; tasks: number; borrowed: Borrowed[] };
+  /** What the credits were last written for. */
+  credited?: string;
   license: string;
   about?: About;
   /** How things were before any change. `tests` is null when there are none. */

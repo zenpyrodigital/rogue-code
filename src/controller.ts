@@ -14,6 +14,8 @@ export interface Prompt {
   initial: string;
   /** Typed text is masked, and never logged or kept. */
   secret: boolean;
+  /** A long list: typing narrows it, and it is shown a page at a time. */
+  search: boolean;
   done(p: Pick): void;
   drop(): void;
 }
@@ -30,6 +32,8 @@ export class Controller implements UI {
   prompts: Prompt[] = [];
   state: State | null = null;
   working: string | null = null;
+  /** Since the user last answered: when work began, and what the model has written. The screen reads it as it animates. */
+  work = { since: 0, tokens: 0 };
   private current: Mode;
   private n = 0;
   private listeners = new Set<() => void>();
@@ -55,7 +59,8 @@ export class Controller implements UI {
 
   log(kind: LogKind, text: string): void { this.lines = [...this.lines, { id: this.n++, kind, text: clean(text) }]; this.changed(); }
   update(state: State): void { this.state = state; this.changed(); }
-  busy(label: string | null): void { this.working = label && clean(label); this.changed(); }
+  tokens(n: number): void { this.work.tokens += n; }
+  busy(label: string | null): void { if (label && !this.work.since) this.work.since = Date.now(); this.working = label && clean(label); this.changed(); }
 
   mode(): Mode { return this.current; }
   setMode(mode: Mode): void {
@@ -74,11 +79,12 @@ export class Controller implements UI {
   }
 
   private push(p: Partial<Prompt>): Promise<Pick> {
+    this.work = { since: 0, tokens: 0 };
     return new Promise((resolve, reject) => {
       const id = this.n++;
       const close = (): void => { this.prompts = this.prompts.filter((x) => x.id !== id); this.changed(); };
       this.prompts = [...this.prompts, {
-        id, title: null, choices: [], hint: null, initial: '', secret: false, ...p,
+        id, title: null, choices: [], hint: null, initial: '', secret: false, search: false, ...p,
         done: (r) => { close(); resolve(r); }, drop: () => { close(); reject(new Stopped()); },
       }];
       this.changed();
@@ -98,7 +104,7 @@ export class Controller implements UI {
       if (!this.onCommand?.(cmd[1]!, cmd[2]?.trim() ?? '')) this.log('warn', `There is no /${cmd[1]} here. Type /help to see what there is.`);
       return;
     }
-    const n = /^[1-9]$/.test(text) ? p?.choices[Number(text) - 1] : undefined;
+    const n = /^[1-9]$/.test(text) && !p?.search ? p?.choices[Number(text) - 1] : undefined;
     if (p && n) return p.done({ value: n.value });
     this.log('you', text);
     if (p && p.hint !== null) return p.done({ text });
@@ -117,6 +123,7 @@ export class Controller implements UI {
     this.interrupt = undefined;
     this.state = null;
     this.working = null;
+    this.work = { since: 0, tokens: 0 };
     this.changed();
   }
 
@@ -132,6 +139,11 @@ export class Controller implements UI {
   }
   pick<T extends string>(title: string, choices: Choice<T>[], hint: string, body?: string): Promise<Pick<T>> {
     return this.menu(title, choices, hint, body);
+  }
+
+  /** Choose from a list of any length. Text comes back only when nothing in the list matches it. */
+  search(title: string, choices: Choice[]): Promise<Pick> {
+    return this.push({ title: clean(title), choices: choices.map((c) => ({ ...c, label: clean(c.label) })), hint: 'type to search', search: true });
   }
 
   private menu<T extends string>(title: string, choices: Choice<T>[], hint: string | null, body?: string): Promise<Pick<T>> {

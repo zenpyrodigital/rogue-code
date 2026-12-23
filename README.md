@@ -44,6 +44,8 @@ These are drawn with Rogue's own interface. The projects and answers in them are
 - **Local:** Ollama, LM Studio
 - **Custom endpoint:** any address that speaks OpenAI's chat completions format
 
+Type to search the list of models, and press ← → to switch pages.
+
 **Single mode:** one model does everything.
 
 **Evil mode:** an uncensored model leads. It plans, hands out jobs and reviews the results, while one or more regular models do everything they can in background processes. Their progress shows in the same window. Workers always see your request word for word. If one declines a job, or part of it, Rogue says so and the lead writes that part itself; it is told never to reword a declined job to get a worker to do it. Docker, license checks and approvals are the same in both modes, and so are each provider's own rules.
@@ -58,9 +60,12 @@ Say what you want in your own words. Rogue asks questions about your idea, and y
 
 ## Changing a project you already have
 
-Run `rogue` inside the project and type what you want changed, or use `/open ~/code/my-app` (`rogue open ~/code/my-app`).
+`cd` into the project, run `rogue` and type what you want changed. It works in that folder. From elsewhere, use `/open ~/code/my-app` or `rogue open ~/code/my-app`. In an empty folder, Rogue builds the new app right there.
 
-- Rogue works in its own copy of your last commit, in `~/.rogue/work`. **Your files are not touched.** The finished change arrives in your project as a branch, such as `rogue/add-login`, for you to look at and merge. If the project is not in git yet, Rogue asks before starting git there.
+- **Edits go straight into your folder**, on whatever branch you are on, next to work you have not committed. Nothing is committed for you, and git is not required.
+- Every edit is tried out in a private mirror first (`~/.rogue/work`) and written to your folder once its tests pass. A failed try never touches your files. If you edit the same file meanwhile, Rogue combines both edits, or asks if they clash.
+- **Undo this change**, in the menu at the end, takes the last request back out and leaves your own edits.
+- Files that git ignores, and `.env` files, are not read or copied.
 - It first works out how the project is installed, started and tested, and shows you. Outside auto mode you can correct it.
 - It runs your existing tests before changing anything, again after every task, and once more at the end.
 - It only looks for code to borrow when the change calls for it, and shows your project's license next to any license that needs your OK.

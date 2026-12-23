@@ -56,19 +56,21 @@ export const FRAMES: { rows: string[]; ha: string }[] = [
   { rows: [...LAUGH, BLANK], ha: 'ha ha ha' }, { rows: [BLANK, ...LAUGH], ha: 'ha ha ha' },
 ];
 
-/** Shown while Rogue is working. */
-export function Laughing({ label, color }: { label: string; color: boolean }) {
-  const [start] = useState(Date.now);
+const two = (n: number): string => String(n).padStart(2, '0');
+export const clock = (ms: number): string => { const s = Math.max(0, Math.floor(ms / 1000)); const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}h ${two(m % 60)}m` : m ? `${m}m ${two(s % 60)}s` : `${s}s`; };
+export const short = (n: number): string => (n < 1000 ? String(Math.round(n)) : n < 999_950 ? `${(n / 1000).toFixed(1)}k` : `${(n / 1e6).toFixed(1)}m`);
+
+/** Shown while Rogue is working, with the time and tokens since the user's last answer. */
+export function Laughing({ label, color, work }: { label: string; color: boolean; work: { since: number; tokens: number } }) {
   const [t, setT] = useState(0);
   useEffect(() => { const id = setInterval(() => setT((x) => x + 1), 160); return () => clearInterval(id); }, []);
   const f = FRAMES[t % FRAMES.length]!;
-  const seconds = Math.floor((Date.now() - start) / 1000);
   return (
     <Box gap={2} alignItems="center" marginBottom={1}>
       {color ? <Pixels rows={f.rows} colors={MINI} /> : null}
       <Box flexDirection="column">
         <Text color={RED} bold>{f.ha || ' '}</Text>
-        <Text>{label} <Text dimColor>{seconds}s</Text></Text>
+        <Text>{label} <Text dimColor>({clock(Date.now() - work.since)}{work.tokens >= 1 ? ` · ↓ ${short(work.tokens)} tokens` : ''})</Text></Text>
       </Box>
     </Box>
   );

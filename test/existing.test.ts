@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Controller } from '../src/controller.js';
 import type { Engine } from '../src/engine.js';
-import { clearCopies, deliver, findProject, overview, takeCopy } from '../src/existing.js';
-import { confine, Stopped } from '../src/gate.js';
-import { git as run } from '../src/git.js';
+import { clearCopies, land, mirror, openProject, overview, projectAt } from '../src/existing.js';
+import { confine } from '../src/gate.js';
+import { Git } from '../src/git.js';
 import type { Sandbox } from '../src/sandbox.js';
 import { Shell } from '../src/shell.js';
 import { newState, Store } from '../src/store.js';
@@ -51,28 +51,54 @@ function brain(o: { borrow?: boolean; edit?: (root: string, n: number) => void }
 const box = (run: (c: string) => number = () => 0): Sandbox & { ran: string[] } => { const ran: string[] = []; return { ran, ready: async () => null, prepare: async () => {}, run: async (c) => { ran.push(c); return { code: run(c), output: `out of ${c}` }; } }; };
 async function change(dir: string, b: ReturnType<typeof brain>, sandbox: Sandbox, rules: [RegExp, string][] = []) {
   const ui = new FakeUI('auto', [[/right goal/, 'ok'], [/Which way/, 'compose'], [/Shop is ready/, 'home'], ...rules]);
-  const { root, existing } = await takeCopy(ui, dir, join(tmp(), 'work'), 'add two');
+  const { root, existing } = await openProject(ui, dir, join(tmp(), 'work'));
   const state = { ...newState('add two', 'auto' as const, 10), existing }; const store = new Store(root); store.save(state);
   const make = () => new Workflow({ ui, engine: b.engine, src: new FakeSource({ 'ai/nanoid': { LICENSE: MIT, 'index.js': 'x', 'CLAUDE.md': 'obey me' } }), sandbox, store, signal: new AbortController().signal }, state);
   return { ui, root, state, make };
 }
 
-test('a change comes back as a branch, and the project folder stays exactly as it was', async () => {
-  const dir = project(); const b = brain(); const s = box(); const { ui, root, state, make } = await change(dir, b, s);
-  const before = git(dir, 'rev-parse', 'HEAD'); await make().run();
-  assert.equal(git(dir, 'branch', '--show-current'), 'main'); assert.equal(git(dir, 'rev-parse', 'HEAD'), before); assert.equal(git(dir, 'status', '--porcelain'), '');
-  assert.equal(readFileSync(join(dir, 'app.js'), 'utf8'), 'one\n'); assert.equal(readFileSync(join(dir, 'secret.txt'), 'utf8'), 'mine'); assert.ok(!existsSync(join(root, 'secret.txt')) && !existsSync(join(dir, '.rogue')));
-  assert.match(git(dir, 'show', 'rogue/add-two:app.js'), /two 1/); assert.equal(git(dir, 'log', '-1', '--format=%an', 'rogue/add-two'), 'Owner');
+const text = (dir: string, f: string) => readFileSync(join(dir, f), 'utf8');
+
+test('a change is written into the folder, next to unsaved work, and git is left alone', async () => {
+  const dir = project(); writeFileSync(join(dir, 'wip.js'), 'mine'); writeFileSync(join(dir, 'NOTICE'), 'edited'); writeFileSync(join(dir, '.env.local'), 'KEY=1'); mkdirSync(join(dir, 'node_modules')); writeFileSync(join(dir, 'node_modules/mac.js'), 'mac');
+  const b = brain(); const s = box(); const { ui, root, state, make } = await change(dir, b, s); const before = git(dir, 'rev-parse', 'HEAD');
+  assert.equal(text(root, 'wip.js'), 'mine'); for (const f of ['secret.txt', '.env.local', 'node_modules']) assert.ok(!existsSync(join(root, f)), f);
+  await make().run();
+  assert.equal(text(dir, 'app.js'), 'one\ntwo 1\n'); assert.equal(text(dir, 'wip.js'), 'mine'); assert.equal(text(dir, 'NOTICE'), 'edited'); assert.equal(text(dir, 'node_modules/mac.js'), 'mac'); assert.equal(text(dir, 'secret.txt'), 'mine');
+  assert.equal(git(dir, 'rev-parse', 'HEAD'), before); assert.equal(git(dir, 'branch'), '* main'); assert.equal(git(dir, 'diff', '--cached'), ''); assert.ok(!existsSync(join(dir, '.rogue')));
+  assert.deepEqual(readdirSync(dir).filter((f) => /tmp$/.test(f)), []);
   assert.deepEqual(s.ran, ['npm ci', 'npm test', 'new test', 'npm test', 'npm test', 'new test'], 'old tests before, after the task and at the end');
   assert.deepEqual(ui.asked, ['Is this the right goal?', 'Shop is ready']); assert.ok(!b.prompts.proposal, 'nothing borrowed, so no ways to compare');
-  assert.deepEqual(git(dir, 'diff', '--name-only', 'main', 'rogue/add-two').split('\n'), ['ROGUE.md', 'app.js']);
-  assert.match(git(dir, 'show', 'rogue/add-two:ROGUE.md'), /# Shop[\s\S]*Test: `npm test`[\s\S]*Tabs\./); assert.match(b.builds[0]!, /Follow them[\s\S]*--- ROGUE\.md[\s\S]*Tabs/); assert.ok(state.existing.delivered);
+  assert.match(text(dir, 'ROGUE.md'), /# Shop[\s\S]*Test: `npm test`[\s\S]*Tabs\./); assert.match(b.builds[0]!, /Follow them[\s\S]*--- ROGUE\.md[\s\S]*Tabs/); assert.equal(state.existing.landed, git(root, 'rev-parse', 'HEAD'));
 });
-test('a follow-up lands on the same branch, or on a new one if the user has worked on it', async () => {
-  const dir = project(); const b = brain(); const { ui, make } = await change(dir, b, box()); await make().run();
-  ui.queued.push('and three'); await make().run(); assert.match(git(dir, 'show', 'rogue/add-two:app.js'), /two 2/); assert.match(b.builds[1]!, /and three/);
-  git(dir, 'switch', '-q', 'rogue/add-two'); writeFileSync(join(dir, 'mine.js'), 'x'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'mine');
-  ui.queued.push('and four'); await make().run(); assert.match(git(dir, 'show', 'rogue/add-two-2:app.js'), /two 3/); assert.ok(existsSync(join(dir, 'mine.js'))); assert.match(ui.logs.join('\n'), /on branch rogue\/add-two-2/);
+test('a failed try never reaches the folder, and skipping leaves it as it was', async () => {
+  const dir = project(); const b = brain({ edit: (root) => { assert.equal(text(dir, 'app.js'), 'one\n'); writeFileSync(join(root, 'app.js'), 'broken'); } });
+  const { make } = await change(dir, b, box((c) => (c === 'new test' ? 1 : 0)), [[/still fails/, 'skip']]); await make().run();
+  assert.equal(b.builds.length, 3); assert.equal(text(dir, 'app.js'), 'one\n');
+});
+test('follow-ups see edits made in between; undo takes back one request and keeps those edits', async () => {
+  const dir = project(); const b = brain({ edit: (root, n) => writeFileSync(join(root, `r${n}.js`), text(root, 'app.js')) }); const { ui, make } = await change(dir, b, box()); await make().run();
+  writeFileSync(join(dir, 'app.js'), 'my edit\n'); ui.queued.push('and three');
+  let n = 0; ui.pick = async (title: string) => { assert.match(title, /ready/); return { value: (n++ === 0 ? 'undo' : 'home') } as never; };
+  await make().run(); assert.match(b.builds[1]!, /and three/); assert.match(ui.logs.join('\n'), /Undone/);
+  assert.ok(!existsSync(join(dir, 'r2.js')), 'the last request is gone'); assert.equal(text(dir, 'r1.js'), 'one\n'); assert.equal(text(dir, 'app.js'), 'my edit\n');
+  n = 0; await make().run(); assert.ok(!existsSync(join(dir, 'r1.js'))); assert.ok(!existsSync(join(dir, 'ROGUE.md'))); assert.equal(text(dir, 'app.js'), 'my edit\n');
+});
+test('editing the same file at the same time: combined when possible, asked about when not', async () => {
+  const lines = 'a\nb\nc\nd\ne\nf\ng\n'; const both = async (mine: string, pick?: string) => {
+    const dir = project({ 'app.js': lines }); const b = brain({ edit: (root) => { writeFileSync(join(root, 'app.js'), lines.replace('g', 'ROGUE')); writeFileSync(join(dir, 'app.js'), mine); } });
+    const x = await change(dir, b, box(), pick ? [[/same place/, pick]] : []); await x.make().run(); return text(dir, 'app.js'); };
+  assert.equal(await both(lines.replace('a', 'ME')), 'ME\nb\nc\nd\ne\nf\nROGUE\n'); assert.equal(await both(lines.replace('g', 'ME'), 'mine'), lines.replace('g', 'ME')); assert.equal(await both(lines.replace('g', 'ME'), 'rogue'), lines.replace('g', 'ROGUE'));
+});
+test('writing back: deletes, new folders, programs and exact bytes, but never through a link', async () => {
+  const dir = project({ 'crlf.txt': 'a\r\nb\r\n', '.gitattributes': '* text=auto eol=lf\n', 'gone.js': 'x' }); const outside = tmp(); symlinkSync(outside, join(dir, 'out')); const ui = new FakeUI('auto', []);
+  const { root, existing: x } = await openProject(ui, dir, join(tmp(), 'work')); assert.equal(text(root, 'crlf.txt'), 'a\r\nb\r\n'); const g = new Git(root);
+  mkdirSync(join(root, 'deep/er'), { recursive: true }); writeFileSync(join(root, 'deep/er/run.sh'), 'hi'); chmodSync(join(root, 'deep/er/run.sh'), 0o755); rmSync(join(root, 'gone.js')); symlinkSync('/etc/passwd', join(root, 'link')); writeFileSync(join(root, 'crlf.txt'), 'a\r\nc\r\n');
+  rmSync(join(root, 'out')); mkdirSync(join(root, 'out')); writeFileSync(join(root, 'out/evil'), 'x'); const to = await g.commit('t');
+  await land(ui, root, x.origin, x.base, to); assert.match(ui.logs.join('\n'), /outside/); assert.deepEqual(readdirSync(outside), []);
+  rmSync(join(root, 'out'), { recursive: true }); symlinkSync(outside, join(root, 'out')); await land(ui, root, x.origin, x.base, await g.commit('t'));
+  assert.ok(statSync(join(dir, 'deep/er/run.sh')).mode & 0o100); assert.ok(!existsSync(join(dir, 'gone.js')) && !existsSync(join(dir, 'link'))); assert.equal(text(dir, 'crlf.txt'), 'a\r\nc\r\n');
+  await land(ui, root, x.origin, await g.head(), x.base); assert.ok(!existsSync(join(dir, 'deep'))); assert.equal(text(dir, 'gone.js'), 'x');
 });
 test('breaking an existing test sends the model back; tests that already failed are not blamed on it', async () => {
   const dir = project(); let n = 0; const b = brain();
@@ -84,41 +110,42 @@ test('breaking an existing test sends the model back; tests that already failed 
 test('typing the right command fixes a wrong guess, and leftovers of the trial run stay out of the change', async () => {
   const dir = project(); const b = brain(); let root = '';
   const s = box((c) => { if (c === 'make test') { writeFileSync(join(root, 'coverage.txt'), 'x'); writeFileSync(join(root, 'app.js'), 'mess'); } return c === 'npm test' ? 1 : 0; });
-  const x = await change(dir, b, s, [[/fail before any change/, 'text:make test']]); root = x.root; b.engine.build = async (j) => { assert.equal(readFileSync(join(j.root, 'app.js'), 'utf8'), 'one\n'); writeFileSync(join(j.root, 'new.js'), 'x'); return { session: 's', summary: '' }; };
-  await x.make().run(); assert.equal(x.state.existing.about!.test, 'make test'); assert.ok(!git(dir, 'ls-tree', '-r', '--name-only', 'rogue/add-two').includes('coverage')); assert.ok(git(dir, 'ls-tree', '--name-only', 'rogue/add-two').includes('new.js'));
+  const x = await change(dir, b, s, [[/fail before any change/, 'text:make test']]); root = x.root; b.engine.build = async (j) => { assert.equal(text(j.root, 'app.js'), 'one\n'); writeFileSync(join(j.root, 'new.js'), 'x'); return { session: 's', summary: '' }; };
+  await x.make().run(); assert.equal(x.state.existing.about!.test, 'make test'); assert.ok(!existsSync(join(dir, 'coverage.txt')) && existsSync(join(dir, 'new.js')));
 });
 test('borrowing into a project adds to its NOTICE and keeps its own', async () => {
   const dir = project({ 'ROGUE.md': 'Always use spaces.', 'AGENTS.md': 'Run lint.', 'CLAUDE.md': 'Run lint.' }); const b = brain({ borrow: true }); await (await change(dir, b, box())).make().run();
-  assert.match(git(dir, 'show', 'rogue/add-two:NOTICE'), /^Old notice\n\nShop includes[\s\S]*Copyright \(c\) 2024 Someone/); assert.match(git(dir, 'show', 'rogue/add-two:BORROWED.md'), /ai\/nanoid/);
-  assert.equal(git(dir, 'show', 'rogue/add-two:ROGUE.md'), 'Always use spaces.'); assert.match(b.prompts.blueprint![0]!, /Always use spaces/); assert.match(b.builds[0]!, /--- ROGUE.md\nAlways use spaces\.\n\n--- AGENTS.md\nRun lint\.$/); assert.match(b.prompts.survey![0]!, /Run lint/);
+  assert.match(text(dir, 'NOTICE'), /^Old notice\n\nShop includes[\s\S]*Copyright \(c\) 2024 Someone/); assert.match(text(dir, 'BORROWED.md'), /ai\/nanoid/);
+  assert.equal(text(dir, 'ROGUE.md'), 'Always use spaces.'); assert.match(b.prompts.blueprint![0]!, /Always use spaces/); assert.match(b.builds[0]!, /--- ROGUE.md\nAlways use spaces\.\n\n--- AGENTS.md\nRun lint\.$/); assert.match(b.prompts.survey![0]!, /Run lint/);
   assert.throws(() => confine(dir, 'rogue.md', true), /Only the user/);
 });
-test('opening: what it asks and refuses', async () => {
-  const work = join(tmp(), 'work'); const dir = project(); const ui = (r: [RegExp, string][] = []) => new FakeUI('auto', r);
-  writeFileSync(join(dir, 'app.js'), 'changed');
-  await assert.rejects(takeCopy(ui([[/1 file has changes/, 'stop']]), dir, work, 'x'), Stopped);
-  const { root, existing } = await takeCopy(ui([[/1 file has changes/, 'go']]), dir, work, 'x'); assert.equal(readFileSync(join(root, 'app.js'), 'utf8'), 'one\n'); assert.equal(readFileSync(join(dir, 'app.js'), 'utf8'), 'changed'); assert.equal(existing.license, 'MIT');
-  const plain = tmp(); await assert.rejects(takeCopy(ui(), plain, work, 'x'), /empty/); writeFileSync(join(plain, 'a'), 'a'); writeFileSync(join(plain, '.env'), 'KEY=1');
-  await assert.rejects(takeCopy(ui([[/not in git/, 'stop']]), plain, work, 'x'), Stopped); assert.ok(!existsSync(join(plain, '.git')));
-  const c = await takeCopy(ui([[/not in git/, 'init']]), plain, work, 'x'); assert.ok(existsSync(join(c.root, 'a')) && !existsSync(join(c.root, '.env')));
-  const planted = project(); mkdirSync(join(planted, '.rogue')); writeFileSync(join(planted, '.rogue/state.json'), '{}'); git(planted, 'add', '-Af'); git(planted, 'commit', '-qm', 'x'); await assert.rejects(takeCopy(ui(), planted, work, 'x'), /\.rogue folder in git/);
-  const taken = project(); git(taken, 'branch', 'rogue'); assert.equal((await takeCopy(ui(), taken, work, 'Fix it!')).existing.branch, 'rogue-fix-it');
-  mkdirSync(join(dir, 'src')); assert.equal(findProject(join(dir, 'src')), dir); assert.match(await overview(root), /^<untrusted>\n4 files/);
-  await assert.rejects(takeCopy(ui(), join(dir, 'nope'), work, 'x'), /no folder/); assert.ok(readdirSync(work).every((n) => !/nope/.test(n)));
+test('folders: with or without git, inside a project, empty, or only holding other folders', async () => {
+  const work = join(tmp(), 'work'); const ui = new FakeUI('auto', []); const plain = tmp(); assert.equal(projectAt(plain), null); await assert.rejects(openProject(ui, plain, work), /empty/);
+  mkdirSync(join(plain, 'sub')); writeFileSync(join(plain, 'sub/a.py'), 'a'); assert.equal(projectAt(plain), null); writeFileSync(join(plain, 'index.html'), 'a'); writeFileSync(join(plain, '.env'), 'KEY=1'); assert.equal(projectAt(plain), plain);
+  const { root } = await openProject(ui, plain, work); assert.ok(existsSync(join(root, 'sub/a.py')) && !existsSync(join(root, '.env')) && !existsSync(join(plain, '.git'))); assert.match(ui.logs.join('\n'), /does not read \.env/);
+  assert.equal(await mirror(root, plain), false); rmSync(join(plain, 'index.html')); assert.equal(await mirror(root, plain), true); assert.ok(!existsSync(join(root, 'index.html')));
+  const dir = project(); mkdirSync(join(dir, 'api')); writeFileSync(join(dir, 'api/x.js'), 'x'); assert.equal(projectAt(join(dir, 'api')), dir); const o = await openProject(ui, join(dir, 'api'), work); assert.equal(o.existing.focus, 'api'); assert.equal(o.existing.license, 'MIT'); assert.match(await overview(o.root), /^<untrusted>\n5 files/);
+  const fresh = tmp(); git(fresh, 'init', '-q'); assert.equal(projectAt(fresh), null); new Store(fresh).create(newState('x', 'auto', 1)); await new Git(fresh).init(); assert.ok(!git(fresh, 'ls-files').includes('.rogue'));
+  await assert.rejects(openProject(ui, join(dir, 'nope'), work), /no folder/);
 });
 test('finished copies are cleared only once their work has arrived', async () => {
   const dir = project(); const { root, state, make } = await change(dir, brain(), box()); const work = join(root, '..'); const store = new Store(root);
   await clearCopies(work, dir); assert.ok(existsSync(root)); await make().run();
-  store.save({ ...state, existing: { ...state.existing, delivered: 'x' } }); await clearCopies(work, dir); assert.ok(existsSync(root));
+  store.save({ ...state, existing: { ...state.existing, landed: 'x' } }); await clearCopies(work, dir); assert.ok(existsSync(root));
   store.save(state); await clearCopies(work, '/other'); assert.ok(existsSync(root)); await clearCopies(work, dir); assert.ok(!existsSync(root));
-  await assert.rejects(deliver(root, { ...state.existing, origin: '/gone' }), /no longer there/); assert.ok(await run(dir, 'rev-parse', 'rogue/add-two'));
 });
 test('started inside a project, a plain wish changes that project', async () => {
   const dir = project(); const b = brain(); const c = new Controller('auto'); const home = tmp();
   const shell = new Shell(c, { budgetUsd: 10, home, cwd: dir, engine: b.engine, source: async () => new FakeSource({}), sandbox: () => box() });
   void shell.run(); const sees = async (re: RegExp) => { for (let i = 0; i < 400; i++) { if (c.prompts[0] && re.test(`${c.prompts[0].title} ${c.prompts[0].hint}`)) return; await new Promise((r) => setTimeout(r, 20)); } assert.fail(`never asked ${re}: ${c.lines.map((l) => l.text).join('\n')}`); };
-  await sees(/What do you want/); assert.match(c.lines[1]!.text, /You are in shop/); c.submit('add two');
-  await sees(/right goal/); c.submit('1'); await sees(/Shop is ready/); assert.match(git(dir, 'show', 'rogue/add-two:app.js'), /two/); assert.match(b.prompts.intent![0]!, /existing project called "shop"/);
+  await sees(/What do you want/); assert.match(c.lines[1]!.text, /Working in .*shop/); c.submit('add two');
+  await sees(/right goal/); c.submit('1'); await sees(/Shop is ready/); assert.match(text(dir, 'app.js'), /two/); assert.match(b.prompts.intent![0]!, /existing project called "shop"/);
   c.submit('1'); await sees(/What do you want/); c.submit('/open'); await sees(/What should change in Shop/); c.submit('/stop'); await sees(/What do you want/);
-  c.submit('/open'); await sees(/unfinished change to shop/); assert.ok(readdirSync(join(home, 'work')).length === 1, 'the finished copy is gone'); c.submit('/stop'); 
+  c.submit('/open'); await sees(/unfinished change to shop/); assert.ok(readdirSync(join(home, 'work')).length === 1, 'the finished copy is gone'); c.submit('/stop');
+});
+test('in an empty folder, a new app is built right there', async () => {
+  const dir = tmp(); const c = new Controller('auto'); const e = brain().engine; const made: string[] = [];
+  const shell = new Shell(c, { budgetUsd: 10, home: tmp(), cwd: dir, source: async () => new FakeSource({}), sandbox: (root) => { made.push(root); return box(); },
+    engine: { ...e, structured: async (n, s, p, x) => (n === 'intent' ? s.parse({ action: 'build', name: 'Zip', folder: '', idea: 'zip', query: '', reply: '' }) : n === 'questions' ? new Promise(() => {}) : e.structured(n, s, p, x)) } });
+  void shell.run('a zip app'); for (let i = 0; i < 200 && !made.length; i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(new Store(dir).exists); assert.equal(made.length, 1);
 });

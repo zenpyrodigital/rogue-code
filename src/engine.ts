@@ -24,6 +24,8 @@ export interface CallContext {
   budgetUsd: number;
   signal: AbortSignal;
   spent(usd: number): void;
+  /** Tokens the model just wrote, for the counter on screen. */
+  tokens?(n: number): void;
   log(kind: LogKind, text: string): void;
 }
 
@@ -126,7 +128,17 @@ export class ClaudeEngine implements Engine {
   }
 
   private async drive(prompt: string, options: Options, ctx: CallContext) {
-    for await (const m of query({ prompt, options })) {
+    // Count along while the model writes, then settle on the exact number that comes at the end of each message.
+    let counted = 0;
+    const count = (n: number): void => { counted += n; ctx.tokens?.(n); };
+    for await (const m of query({ prompt, options: { ...options, includePartialMessages: true } })) {
+      if (m.type === 'stream_event') {
+        const e = m.event;
+        if (e.type === 'message_start') counted = 0;
+        else if (e.type === 'content_block_delta') count(('text' in e.delta ? e.delta.text : 'thinking' in e.delta ? e.delta.thinking : 'partial_json' in e.delta ? e.delta.partial_json : '').length / 4);
+        else if (e.type === 'message_delta') count(e.usage.output_tokens - counted);
+        continue;
+      }
       // The SDK would retry a refused key for minutes, with nothing on screen.
       if ((m.type === 'assistant' || (m.type === 'system' && m.subtype === 'api_retry')) && m.error === 'authentication_failed') {
         this.auth.reject();

@@ -24,6 +24,8 @@ export interface UI {
   /** Like `choose`, but the user may type something instead. */
   pick<T extends string>(title: string, choices: Choice<T>[], hint: string, body?: string): Promise<Pick<T>>;
   ask(question: string, options?: string[], initial?: string): Promise<string>;
+  /** The model wrote this many more tokens. */
+  tokens?(n: number): void;
   /** Messages typed while Rogue was working. Each is handed out once. */
   notes(): string[];
   /** Open text in the user's editor. Null when nothing was changed or the editor failed. */

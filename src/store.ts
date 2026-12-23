@@ -11,6 +11,13 @@ export function writeAtomic(path: string, data: string | Buffer, mode = 0o666): 
   renameSync(tmp, path);
 }
 
+/** Nothing in it yet, apart from git that was just started. */
+export function isEmpty(dir: string): boolean {
+  if (!existsSync(dir)) return true;
+  const git = join(dir, '.git');
+  return readdirSync(dir).every((f) => f === '.DS_Store' || (f === '.git' && existsSync(join(git, 'refs', 'heads')) && readdirSync(join(git, 'refs', 'heads')).length === 0 && !existsSync(join(git, 'packed-refs'))));
+}
+
 export class Store {
   readonly dir: string;
   constructor(readonly root: string) { this.dir = join(root, '.rogue'); }
@@ -18,7 +25,7 @@ export class Store {
   get exists(): boolean { return existsSync(join(this.dir, 'state.json')); }
 
   create(state: State): void {
-    if (existsSync(this.root) && readdirSync(this.root).length > 0) {
+    if (!isEmpty(this.root)) {
       throw new Error(`${this.root} is not empty. Rogue only builds in a new or empty folder.`);
     }
     this.save(state);

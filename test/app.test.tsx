@@ -7,7 +7,7 @@ import { render } from 'ink-testing-library';
 import { App } from '../src/app.js';
 import { Controller } from '../src/controller.js';
 import { LOGO } from '../src/logo-data.js';
-import { Banner, FRAMES, VERSION } from '../src/logo.js';
+import { Banner, clock, FRAMES, short, VERSION } from '../src/logo.js';
 import { watchResize, wrappedRows } from '../src/resize.js';
 import { newState } from '../src/store.js';
 
@@ -67,4 +67,21 @@ test('after a resize the window is cleared and everything is printed again, once
   assert.equal(written.split('\x1b[2J').length - 1, 1);
   assert.equal(written.split('\x1b[2J')[1]!.split('an earlier message').length - 1, 1);
   app.unmount();
+});
+
+test('a long list: search, pages, and a name that is not in it', async () => {
+  const c = new Controller('auto'); const t = render(<App c={c} onQuit={() => {}} />); const screen = () => (t.lastFrame() ?? '').replace(/\x1b\[[0-9;]*m/g, ''); const sees = (re: RegExp) => until(() => re.test(screen()));
+  const all = Array.from({ length: 40 }, (_, i) => ({ value: `lab/model-${i + 1}`, label: `lab/model-${i + 1}` })); const key = async (k: string) => { t.stdin.write(k); await new Promise((r) => setTimeout(r, 30)); };
+  let got = c.search('Which model?', all); await sees(/Page 1 of 5[\s\S]*40 in all/); await key('\x1b[C'); await sees(/Page 2 of 5/); assert.match(screen(), /❯ lab\/model-10\n/); await key('\x1b[D'); await sees(/Page 1 of 5/);
+  await key('\x1b[A'); await sees(/❯ lab\/model-40/); assert.match(screen(), /Page 5 of 5/); await key('\x1b[C'); assert.match(screen(), /Page 5 of 5/);
+  await key('model 3'); await sees(/13 of 40 match/); assert.match(screen(), /Page 1 of 2/); await key('\x1b[C'); await sees(/Page 2 of 2/); await key('\x1b[B'); await key('\r'); assert.deepEqual(await got, { value: 'lab/model-37' });
+  got = c.search('Which model?', all); await sees(/40 in all/); await key('lab/model-4'); await sees(/❯ lab\/model-4\n/); await key('\r'); assert.deepEqual(await got, { value: 'lab/model-4' });
+  got = c.search('Which model?', all); await sees(/40 in all/); await key('zzz'); await sees(/Nothing matches/); await key('\r'); assert.deepEqual(await got, { text: 'zzz' }); t.unmount();
+});
+
+test('time and tokens count on across steps, and start over after an answer', async () => {
+  const c = new Controller('auto'); const t = render(<App c={c} onQuit={() => {}} color={false} />); const sees = (re: RegExp) => until(() => re.test((t.lastFrame() ?? '').replace(/\x1b\[[0-9;]*m/g, '')));
+  c.busy('Planning'); await sees(/Planning \(0s\)/); c.work.since -= 65_000; c.tokens(1200.4); c.tokens(1100); await sees(/Planning \(1m 05s · ↓ 2\.3k tokens\)/);
+  c.busy(null); c.busy('Testing'); await sees(/Testing \(1m 05s · ↓ 2\.3k tokens\)/); const p = c.choose('OK?', [{ value: 'y', label: 'Yes' }]); c.submit('1'); await p; c.busy('Building'); await sees(/Building \(0s\)/);
+  assert.deepEqual([clock(59_999), clock(3_725_000), short(999), short(1_250_000)], ['59s', '1h 02m', '999', '1.3m']); t.unmount();
 });

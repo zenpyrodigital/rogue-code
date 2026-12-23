@@ -32,10 +32,20 @@ export function press(d: Draft, ch: string, key: Partial<Key>): Draft | 'send' {
 /** Pasted text, without the control codes a copied page may carry. */
 export const pasted = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '');
 
+export const PAGE = 9;
+/** The choices that contain every word typed, an exact match first. */
+export function matches<T extends { value: string; label: string }>(choices: T[], typed: string): T[] {
+  const q = typed.trim().toLowerCase();
+  const words = q.split(/\s+/).filter(Boolean);
+  const hits = choices.filter((c) => { const l = c.label.toLowerCase(); return words.every((w) => l.includes(w)); });
+  const exact = hits.findIndex((c) => c.label.toLowerCase() === q);
+  return exact > 0 ? [hits[exact]!, ...hits.slice(0, exact), ...hits.slice(exact + 1)] : hits;
+}
+
 export const COMMANDS: { name: string; arg?: string; help: string; where: 'home' | 'project' | 'both' }[] = [
   { name: 'setup', help: 'Choose your models and keys: single or evil mode', where: 'home' },
   { name: 'models', help: 'Show which models are in use', where: 'both' },
-  { name: 'open', arg: '<folder>', help: 'Change a project you already have', where: 'home' },
+  { name: 'open', arg: '<folder>', help: 'Change a project in another folder', where: 'home' },
   { name: 'resume', help: 'Go back to an earlier project', where: 'home' },
   { name: 'scout', arg: '<words>', help: 'Find and vet projects without building', where: 'home' },
   { name: 'list', help: 'Show your list of open source projects', where: 'both' },

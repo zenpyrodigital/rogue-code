@@ -32,6 +32,7 @@ export class ChatEngine implements Engine {
     const usd = isLocal(this.ref) ? 0 : u?.cost ?? (u?.prompt_tokens ?? 0) * GUESS.in + (u?.completion_tokens ?? 0) * GUESS.out;
     spent.usd += usd;
     ctx.spent(usd);
+    ctx.tokens?.(u?.completion_tokens ?? JSON.stringify(r.choices?.[0]?.message ?? '').length / 4);
     const c = r.choices?.[0];
     if (!c?.message) throw new Error(`${label(this.ref)} sent an empty answer`);
     if (c.message.refusal || c.finish_reason === 'content_filter') throw new RefusalError(`${label(this.ref)} declined this${c.message.refusal ? `: ${c.message.refusal}` : ''}`);
