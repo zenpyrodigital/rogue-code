@@ -47,6 +47,7 @@ test('shortens and redirects', async () => {
 
 /** Scripted answers for \`rogue demo\`: no model and no API key, but real GitHub data, approvals, Docker and git. */
 export class DemoEngine implements Engine {
+  scripted = true;
   async structured<S extends z.ZodType>(name: string, schema: S, prompt: string, ctx: CallContext): Promise<z.infer<S>> {
     await new Promise((r) => setTimeout(r, 400));
     ctx.spent(0);
@@ -57,7 +58,7 @@ export class DemoEngine implements Engine {
     switch (name) {
       case 'questions': return { questions: [{ question: 'Who will use it?', options: ['Just me', 'My team', 'The public'] }, { question: 'Will it be sold or used in a business?', options: ['Yes', 'No'] }] };
       case 'brief': return { name: 'Short Links', summary: 'A tiny self-hosted link shortener.', users: 'People who want their own short links', mustHaves: ['Turn a long URL into a short one', 'Redirect visitors'], outOfScope: ['Accounts', 'Click statistics', 'Saving links across restarts'], commercial: true } satisfies Brief;
-      case 'search plan': return { parts: [{ name: 'whole app', queries: ['self-hosted url shortener'] }, { name: 'short ids', queries: ['nanoid'] }] } satisfies ScoutPlan;
+      case 'search plan': return { parts: [{ name: 'whole app', queries: ['self-hosted url shortener'] }, { name: 'short ids', queries: ['nanoid'] }], fromList: [] } satisfies ScoutPlan;
       case 'fit report': return { repos: [...prompt.matchAll(/<untrusted repo="([^"]+)" part="([^"]+)"/g)].map(([, repo, part]) => (repo === SOURCE
         ? { repo, fit: 9, extract: 10, note: 'Take its URL-safe alphabet: one small file with no dependencies.' }
         : { repo: repo!, fit: part === 'whole app' ? 7 : 3, extract: 4, note: part === 'whole app' ? 'A full product, far more than this brief needs.' : 'A port to another language.' })) } satisfies FitReport;

@@ -1,0 +1,49 @@
+import type { Key } from 'ink';
+
+/** The text in the input box and where the cursor is. */
+export interface Draft { v: string; at: number }
+export const draft = (v = ''): Draft => ({ v, at: v.length });
+
+export const insert = (d: Draft, text: string): Draft => ({ v: d.v.slice(0, d.at) + text + d.v.slice(d.at), at: d.at + text.length });
+const cut = (d: Draft, from: number): Draft => ({ v: d.v.slice(0, from) + d.v.slice(d.at), at: from });
+const wordStart = (d: Draft): number => d.v.slice(0, d.at).replace(/\S+\s*$/, '').length;
+const lineStart = (d: Draft): number => d.v.lastIndexOf('\n', d.at - 1) + 1;
+const lineEnd = (d: Draft): number => { const e = d.v.indexOf('\n', d.at); return e < 0 ? d.v.length : e; };
+
+/** Apply one key press. `send` means Enter was pressed to submit. */
+export function press(d: Draft, ch: string, key: Partial<Key>): Draft | 'send' {
+  if (key.return) {
+    if (key.shift || key.meta) return insert(d, '\n');
+    // A trailing backslash continues on a new line, for terminals that cannot send Shift+Enter.
+    return d.v[d.at - 1] === '\\' ? insert(cut(d, d.at - 1), '\n') : 'send';
+  }
+  if (ch === '\n') return insert(d, '\n');
+  if (key.leftArrow) return { ...d, at: key.meta || key.ctrl ? wordStart(d) : Math.max(0, d.at - 1) };
+  if (key.rightArrow) return { ...d, at: key.meta || key.ctrl ? d.at + (/^\s*\S+/.exec(d.v.slice(d.at))?.[0].length ?? 0) : Math.min(d.v.length, d.at + 1) };
+  if (key.home || (key.ctrl && ch === 'a')) return { ...d, at: lineStart(d) };
+  if (key.end || (key.ctrl && ch === 'e')) return { ...d, at: lineEnd(d) };
+  if (key.ctrl && ch === 'u') return cut(d, lineStart(d));
+  if ((key.ctrl && ch === 'w') || (key.meta && key.backspace)) return cut(d, wordStart(d));
+  if (key.backspace || key.delete) return cut(d, Math.max(0, d.at - 1));
+  if (key.ctrl || key.meta || key.tab || key.escape || key.upArrow || key.downArrow || key.pageUp || key.pageDown || !ch) return d;
+  return insert(d, ch);
+}
+
+/** Pasted text, without the control codes a copied page may carry. */
+export const pasted = (text: string): string => text.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, '');
+
+export const COMMANDS: { name: string; arg?: string; help: string; where: 'home' | 'project' | 'both' }[] = [
+  { name: 'resume', help: 'Go back to an earlier project', where: 'home' },
+  { name: 'scout', arg: '<words>', help: 'Find and vet projects without building', where: 'home' },
+  { name: 'list', help: 'Show your list of open source projects', where: 'both' },
+  { name: 'add', arg: '<owner/name>', help: 'Vet a GitHub project and add it to your list', where: 'both' },
+  { name: 'remove', arg: '<owner/name>', help: 'Take a project off your list', where: 'both' },
+  { name: 'update', help: 'Check your whole list again on GitHub', where: 'both' },
+  { name: 'demo', help: 'Watch a scripted example (no API key)', where: 'home' },
+  { name: 'stop', help: 'Save this project and go back to the start', where: 'project' },
+  { name: 'status', help: 'Show the plan and progress', where: 'project' },
+  { name: 'mode', arg: '<plan|approve|auto>', help: 'Switch mode (or Shift+Tab)', where: 'both' },
+  { name: 'budget', arg: '<usd>', help: 'Set the spend limit', where: 'both' },
+  { name: 'help', help: 'Show commands and keys', where: 'both' },
+  { name: 'quit', help: 'Save and leave', where: 'both' },
+];

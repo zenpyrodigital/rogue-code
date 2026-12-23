@@ -11,6 +11,7 @@ export interface Tree { files: TreeFile[]; truncated: boolean }
 /** Read-only GitHub access. Nothing is cloned: files are fetched one by one at a pinned commit. */
 export interface Source {
   search(query: string, part: string, limit: number): Promise<Candidate[]>;
+  repo(name: string, part: string): Promise<Candidate>;
   head(repo: string): Promise<string>;
   tree(repo: string, sha: string): Promise<Tree>;
   file(repo: string, sha: string, path: string): Promise<Buffer>;
@@ -18,6 +19,12 @@ export interface Source {
 }
 
 const MAX_FILE = 5 * 1024 * 1024;
+
+interface ApiRepo { full_name: string; description: string | null; html_url: string; stargazers_count: number; pushed_at: string; archived: boolean; size: number }
+const candidate = (i: ApiRepo, part: string): Candidate => ({
+  repo: i.full_name, part, description: i.description ?? '', url: i.html_url, stars: i.stargazers_count,
+  pushedAt: i.pushed_at, archived: i.archived, sizeKb: i.size,
+});
 
 export class GitHub implements Source {
   private trees = new Map<string, Promise<Tree>>();
@@ -59,12 +66,14 @@ export class GitHub implements Source {
     const words = query.replace(/\S+:\S+/g, ' ').replace(/[^\p{L}\p{N}\s.+#-]/gu, ' ').trim();
     if (!words) return [];
     const q = encodeURIComponent(`${words} stars:>30 archived:false`);
-    const r = await this.api<{ items: { full_name: string; description: string | null; html_url: string; stargazers_count: number; pushed_at: string; archived: boolean; size: number }[] }>(
+    const r = await this.api<{ items: ApiRepo[] }>(
       `search/repositories?q=${q}&per_page=${limit}`);
-    return r.items.map((i) => ({
-      repo: i.full_name, part, description: i.description ?? '', url: i.html_url, stars: i.stargazers_count,
-      pushedAt: i.pushed_at, archived: i.archived, sizeKb: i.size,
-    }));
+    return r.items.map((i) => candidate(i, part));
+  }
+
+  async repo(name: string, part: string): Promise<Candidate> {
+    if (!isRepo(name)) throw new Error('Not a repository name');
+    return candidate(await this.api<ApiRepo>(`repos/${name}`), part);
   }
 
   async head(repo: string): Promise<string> {

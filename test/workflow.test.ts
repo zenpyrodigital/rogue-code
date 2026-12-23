@@ -7,12 +7,14 @@ import { BudgetError, type Engine } from '../src/engine.js';
 import type { Sandbox } from '../src/sandbox.js';
 import { newState, Store } from '../src/store.js';
 import type { Mode } from '../src/types.js';
-import { checkProposal, Stopped, Workflow } from '../src/workflow.js';
+import { Stopped } from '../src/gate.js';
+import { Library } from '../src/library.js';
+import { checkProposal, Workflow } from '../src/workflow.js';
 import { FakeSource, FakeUI, GPL, MIT, stateWith, tmp } from './helpers.js';
 
 const source = () => new FakeSource({ 'big/shortener': { LICENSE: GPL }, 'ai/nanoid': { LICENSE: MIT, 'url-alphabet/index.js': 'export const urlAlphabet = "x"' } });
 const passing: Sandbox = { ready: async () => null, prepare: async () => {}, run: async () => ({ code: 0, output: '' }) };
-const RULES: [RegExp, string][] = [[/Who will/, 'Me'], [/sold/, 'No'], [/right goal/, 'ok'], [/Which stack/, 'compose']];
+const RULES: [RegExp, string][] = [[/Who will/, 'Me'], [/sold/, 'No'], [/right goal/, 'ok'], [/Which stack/, 'compose'], [/Links is ready$/, 'home']];
 function setup(mode: Mode, rules = RULES, sandbox = passing, engine: Engine = new DemoEngine()) {
   const store = new Store(tmp()); const state = newState('links', mode, 10); store.create(state);
   const ui = new FakeUI(mode, rules);
@@ -69,4 +71,34 @@ test('proposals may not use unvetted or blocked repos', () => {
   assert.equal(checkProposal(s.proposal!, s.vetted!), null);
   assert.match(checkProposal(s.proposal!, [])!, /not vetted/);
   assert.match(checkProposal(s.proposal!, [{ ...s.vetted![0]!, license: { id: 'none', tier: 'blocked' } }])!, /cannot be borrowed/);
+});
+test('typed text steers: changes at a checkpoint, notes while working, and additions when done', async () => {
+  const demo = new DemoEngine(); const prompts: Record<string, string[]> = {}; const builds: string[] = [];
+  const engine: Engine = {
+    structured: async (n, s, p, c) => { (prompts[n] ??= []).push(p); if (n === 'questions') ui.queued.push('keep it tiny'); return demo.structured(n, s, p, c); },
+    build: async (j, c) => { builds.push(j.prompt); return /^Task 3/.test(j.prompt) ? { session: 's', summary: '' } : demo.build(j, c); },
+  };
+  let goals = 0; let done = 0;
+  const { store, state } = setup('auto');
+  const ui = new FakeUI('auto', RULES);
+  const pick = ui.pick.bind(ui);
+  ui.pick = (async (t: string, c: any) => (/right goal/.test(t) && goals++ === 0 ? { text: 'call it Zip' } : /is ready/.test(t) ? (done++ === 0 ? { text: 'add QR codes' } : { value: 'home' }) : pick(t, c))) as typeof ui.pick;
+  await new Workflow({ ui, engine, src: source(), sandbox: passing, store, signal: new AbortController().signal }, state).run();
+  assert.match(prompts.brief![0]!, /keep it tiny/);
+  assert.match(prompts.brief![1]!, /call it Zip/);
+  assert.equal(state.tasks.length, 3); assert.equal(state.tasks[2]!.status, 'done');
+  assert.ok(builds.some((b) => /^Task 3\/3: add QR codes/.test(b))); assert.equal(state.step, 'done');
+});
+test('the list: scouting uses it, building adds to it, and it can be edited', async () => {
+  const lib = new Library(tmp()); const src = source(); src.repos['my/fav'] = { LICENSE: MIT };
+  const logs: string[] = [];
+  assert.equal((await lib.check(src, ['my/fav', 'gone/repo'], (s) => logs.push(s))).length, 1);
+  assert.match(logs[0]!, /gone\/repo/); assert.deepEqual(lib.all().map((s) => [s.repo, s.license]), [['my/fav', 'MIT']]);
+  const demo = new DemoEngine(); let seen = '';
+  const engine: Engine = { build: demo.build.bind(demo), structured: async (n, s, p, c) => { const r = await demo.structured(n, s, p, c) as any; if (n === 'search plan') { seen = p; r.fromList = ['my/fav', 'made/up']; } return r; } };
+  const { store, state } = setup('auto');
+  await new Workflow({ ui: new FakeUI('auto', RULES), engine, src, sandbox: passing, store, library: lib, signal: new AbortController().signal }, state).run();
+  assert.match(seen, /my\/fav/); assert.equal(state.candidates!.filter((c) => c.repo === 'my/fav').length, 1); assert.ok(!state.candidates!.some((c) => c.repo === 'made/up'));
+  assert.deepEqual(lib.all().map((s) => s.repo), ['ai/nanoid', 'my/fav']);
+  assert.ok(lib.remove('MY/FAV') && !lib.remove('my/fav'));
 });

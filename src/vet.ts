@@ -12,7 +12,7 @@ export async function licenseFor(src: Source, repo: string, sha: string, path = 
   return { info: combine(infos), files };
 }
 
-export async function scout(src: Source, plan: ScoutPlan, log: (s: string) => void): Promise<Candidate[]> {
+export async function scout(src: Source, plan: Pick<ScoutPlan, 'parts'>, log: (s: string) => void): Promise<Candidate[]> {
   const found = new Map<string, Candidate>();
   for (const part of plan.parts) {
     const mine = new Map<string, Candidate>();

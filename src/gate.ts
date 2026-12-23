@@ -3,8 +3,13 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { changes } from './editor.js';
 import type { Mode, State } from './types.js';
 
-export type LogKind = 'step' | 'info' | 'agent' | 'tool' | 'ok' | 'warn' | 'error' | 'doc';
+/** Thrown when the user leaves a project: everything is saved, nothing went wrong. */
+export class Stopped extends Error { constructor() { super('Stopped'); } }
+
+export type LogKind = 'you' | 'step' | 'info' | 'agent' | 'tool' | 'ok' | 'warn' | 'error' | 'doc';
 export interface Choice<T extends string = string> { value: T; label: string; hint?: string }
+
+export type Pick<T extends string = string> = { value: T } | { text: string };
 
 /** Everything the workflow needs from a front end. The terminal UI and the tests both implement it. */
 export interface UI {
@@ -16,7 +21,11 @@ export interface UI {
   /** Resolves at once unless plan mode is on, else when the user leaves it. */
   leftPlanMode(): Promise<void>;
   choose<T extends string>(title: string, choices: Choice<T>[], body?: string): Promise<T>;
+  /** Like `choose`, but the user may type something instead. */
+  pick<T extends string>(title: string, choices: Choice<T>[], hint: string, body?: string): Promise<Pick<T>>;
   ask(question: string, options?: string[], initial?: string): Promise<string>;
+  /** Messages typed while Rogue was working. Each is handed out once. */
+  notes(): string[];
   /** Open text in the user's editor. Null when nothing was changed or the editor failed. */
   edit(path: string, text: string): Promise<string | null>;
 }
@@ -49,20 +58,22 @@ export class Gate {
     if (!r.force) {
       choices.push({ value: 'always', label: { edit: 'Always allow file edits', command: 'Always allow this exact command', borrow: 'Always allow from this repo' }[r.kind] });
     }
-    choices.push({ value: 'no', label: 'Reject, and say what to do instead' });
+    choices.push({ value: 'no', label: 'Reject' });
     let text: string | undefined;
-    let pick = await this.ui.choose(r.title, choices, r.body);
+    const hint = 'or type what to do instead';
+    let picked = await this.ui.pick(r.title, choices, hint, r.body);
     // Saving in the editor is not approval: show the result and ask again.
-    while (pick === 'edit' && r.file) {
+    while ('value' in picked && picked.value === 'edit' && r.file) {
       text = await this.ui.edit(r.file.path, text ?? r.file.after) ?? text;
-      pick = await this.ui.choose(text === undefined ? r.title : `${r.title} (with your edits)`, choices, text === undefined ? r.body : changes(r.file.before, text));
+      picked = await this.ui.pick(text === undefined ? r.title : `${r.title} (with your edits)`, choices, hint, text === undefined ? r.body : changes(r.file.before, text));
     }
+    if ('text' in picked) return { ok: false, message: `The user rejected this and said: ${picked.text}` };
+    const pick = picked.value;
     const accepted: Verdict = text === undefined ? { ok: true } : { ok: true, text };
     if (pick === 'yes') return accepted;
     if (pick === 'always') { this.always.add(r.key); return accepted; }
     if (pick === 'edit') return { ok: true, command: await this.ui.ask('Command to run', undefined, r.body) };
-    const note = await this.ui.ask('What should it do instead?');
-    return { ok: false, message: `The user rejected this${note ? ` and said: ${note}` : '. Try another way.'}` };
+    return { ok: false, message: 'The user rejected this. Try another way.' };
   }
 }
 

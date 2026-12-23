@@ -1,5 +1,6 @@
-import { Box, Static, Text, useApp, useInput } from 'ink';
-import { useEffect, useReducer, useState } from 'react';
+import { Box, Static, Text, useApp, useInput, usePaste } from 'ink';
+import { useEffect, useReducer, useRef, useState } from 'react';
+import { COMMANDS, draft, insert, pasted, press, type Draft } from './compose.js';
 import { Banner, Laughing } from './logo.js';
 import type { Controller, LogLine, Prompt } from './controller.js';
 import type { LogKind } from './gate.js';
@@ -8,7 +9,7 @@ import { STEPS, type Mode, type State } from './types.js';
 const MODE_COLOR: Record<Mode, string> = { plan: 'cyan', approve: 'yellow', auto: 'magenta' };
 const MODE_HINT: Record<Mode, string> = { plan: 'proposes only, no app code', approve: 'asks before each change', auto: 'stops for licenses, cost, failures' };
 const LOOK: Record<LogKind, { mark: string; color?: string; dim?: boolean }> = {
-  step: { mark: '', color: 'green' }, info: { mark: '·' }, agent: { mark: '●' }, tool: { mark: '↳', dim: true },
+  you: { mark: '›', color: 'cyan' }, step: { mark: '', color: 'green' }, info: { mark: '·' }, agent: { mark: '●' }, tool: { mark: '↳', dim: true },
   ok: { mark: '✓', color: 'green' }, warn: { mark: '!', color: 'yellow' }, error: { mark: '✗', color: 'red' }, doc: { mark: '' },
 };
 
@@ -25,46 +26,73 @@ function Line({ l }: { l: LogLine }) {
   if (l.kind === 'step') return <Box marginTop={1}><Text bold color="green">━━ {l.text.toUpperCase()} </Text></Box>;
   if (l.kind === 'doc') return <Box flexDirection="column" borderStyle="round" borderColor="gray" paddingX={1}>{l.text.trim().split('\n').map((t, i) => <DocLine key={i} line={t} />)}</Box>;
   const k = LOOK[l.kind];
-  return <Box><Box width={2} flexShrink={0}><Text color={k.color}>{k.mark}</Text></Box><Text color={k.color} dimColor={k.dim}>{l.text}</Text></Box>;
+  return <Box paddingRight={2}><Box width={2} flexShrink={0}><Text color={k.color}>{k.mark}</Text></Box><Text color={k.color} dimColor={k.dim}>{l.text}</Text></Box>;
 }
 
-/** One-line text entry that keeps pasted text and allows moving the cursor. */
-function Entry({ initial, onSubmit }: { initial: string; onSubmit(v: string): void }) {
-  const [{ v, at }, set] = useState({ v: initial, at: initial.length });
-  useInput((ch, key) => {
-    if (key.return) return onSubmit(v.trim());
-    if (key.leftArrow) return set({ v, at: Math.max(0, at - 1) });
-    if (key.rightArrow) return set({ v, at: Math.min(v.length, at + 1) });
-    if (key.backspace || key.delete) return set((s) => ({ v: s.v.slice(0, Math.max(0, s.at - 1)) + s.v.slice(s.at), at: Math.max(0, s.at - 1) }));
-    if (key.ctrl || key.meta || key.tab || key.escape || key.upArrow || key.downArrow || !ch) return;
-    const t = ch.replace(/[\r\n]+/g, ' ');
-    set((s) => ({ v: s.v.slice(0, s.at) + t + s.v.slice(s.at), at: s.at + t.length }));
-  });
-  return <Text><Text color="green">› </Text>{v.slice(0, at)}<Text inverse>{v[at] ?? ' '}</Text>{v.slice(at + 1)}</Text>;
-}
-
-function Menu({ items, onPick }: { items: { label: string; hint?: string }[]; onPick(i: number): void }) {
-  const [at, setAt] = useState(0);
-  useInput((ch, key) => {
-    if (key.upArrow) setAt((a) => (a + items.length - 1) % items.length);
-    else if (key.downArrow) setAt((a) => (a + 1) % items.length);
-    else if (key.return) onPick(at);
-    else if (/^[1-9]$/.test(ch) && Number(ch) <= items.length) onPick(Number(ch) - 1);
-  });
-  return <Box flexDirection="column">{items.map((c, i) => (
-    <Text key={i} color={i === at ? 'green' : undefined}>{i === at ? '❯' : ' '} {i + 1}. {c.label}{c.hint ? <Text dimColor>  {c.hint}</Text> : null}</Text>))}</Box>;
-}
-
-function PromptBox({ p, color }: { p: Prompt; color: string }) {
-  const [typing, setTyping] = useState(p.type === 'ask' && p.options.length === 0);
+function PromptBox({ p, at, dim }: { p: Prompt; at: number; dim: boolean }) {
   return (
-    <Box flexDirection="column" borderStyle="round" borderColor={color} paddingX={1}>
+    <Box flexDirection="column" marginBottom={1} paddingX={1}>
       <Text bold>{p.title}</Text>
-      {p.type === 'choose' && p.body ? <Box flexDirection="column" marginY={1}>{p.body.split('\n').map((t, i) => <Text key={i} color={/^\+/.test(t) ? 'green' : /^-/.test(t) ? 'red' : /^Check:/.test(t) ? 'yellow' : undefined}>{t || ' '}</Text>)}</Box> : null}
-      {p.type === 'choose' ? <Menu items={p.choices} onPick={(i) => p.done(p.choices[i]!.value)} />
-        : typing ? <Entry initial={p.initial} onSubmit={p.done} />
-          : <Menu items={[...p.options.map((label) => ({ label })), { label: 'Type my own answer' }]} onPick={(i) => (i < p.options.length ? p.done(p.options[i]!) : setTyping(true))} />}
+      {p.body ? <Box flexDirection="column" marginY={1}>{p.body.split('\n').map((t, i) => <Text key={i} color={/^\+/.test(t) ? 'green' : /^-/.test(t) ? 'red' : /^Check:/.test(t) ? 'yellow' : undefined}>{t || ' '}</Text>)}</Box> : null}
+      {p.choices.map((c, i) => (
+        <Text key={i} color={i === at && !dim ? 'green' : undefined} dimColor={dim}>{i === at && !dim ? '❯' : ' '} {i + 1}. {c.label}{c.hint ? <Text dimColor>  {c.hint}</Text> : null}</Text>))}
     </Box>
+  );
+}
+
+/** The box at the bottom. It is always there, so what you are typing survives whatever happens above it. */
+function Composer({ c, color }: { c: Controller; color: string }) {
+  const p = c.prompts[0];
+  const [d, setDraft] = useState<Draft>(draft());
+  const [at, setAt] = useState(0);
+  const [back, setBack] = useState(0);
+  // Keys can arrive faster than redraws, so handlers read the newest draft from here.
+  const now = useRef(d);
+  const set = (x: Draft): void => { now.current = x; setDraft(x); };
+  useEffect(() => { setAt(0); setBack(0); if (p?.initial) set(draft(p.initial)); }, [p?.id]);
+
+  const here = c.state ? 'project' : 'home';
+  const typed = /^\/([a-z]*)$/.exec(d.v);
+  const found = typed && !p?.secret ? COMMANDS.filter((x) => (x.where === 'both' || x.where === here) && x.name.startsWith(typed[1]!)) : [];
+  const [cmd, setCmd] = useState(0);
+  const chosen = found[Math.min(cmd, found.length - 1)];
+  const send = (v: string): void => { set(draft()); setBack(0); setCmd(0); c.submit(v); };
+
+  useInput((ch, key) => {
+    if (key.eventType === 'release') return;
+    const cur = now.current;
+    if (key.escape) { if (cur.v) set(draft()); else if (!p) c.interrupt?.(); return; }
+    if (key.tab) { if (!key.shift && chosen) set(draft(`/${chosen.name} `)); return; }
+    if (key.upArrow || key.downArrow) {
+      const step = key.upArrow ? -1 : 1;
+      if (found.length) return setCmd((x) => (Math.min(x, found.length - 1) + step + found.length) % found.length);
+      if (p?.choices.length && !cur.v) return setAt((x) => (x + step + p.choices.length) % p.choices.length);
+      const n = Math.min(c.history.length, Math.max(0, back - step));
+      if (p?.secret || n === back) return;
+      setBack(n);
+      return set(draft(n ? c.history[c.history.length - n]! : ''));
+    }
+    const next = press(cur, ch, key);
+    if (next !== 'send') return set(next);
+    if (chosen) return chosen.arg ? set(draft(`/${chosen.name} `)) : send(`/${chosen.name}`);
+    if (cur.v.trim()) return send(cur.v);
+    if (p?.choices.length) p.done({ value: p.choices[at]!.value });
+  });
+  usePaste((t) => set(insert(now.current, pasted(t))));
+
+  const shown = p?.secret ? '•'.repeat(d.v.length) : d.v;
+  const under = shown[d.at];
+  const hint = p ? p.hint ?? 'choose with ↑ ↓ and Enter' : c.interrupt ? 'type to steer, Esc to interrupt' : 'type to steer';
+  return (
+    <>
+      {p?.title ? <PromptBox p={p} at={at} dim={d.v !== ''} /> : null}
+      <Box borderStyle="round" borderColor={color} paddingX={1}>
+        <Text color={color}>› </Text>
+        {shown ? <Text>{shown.slice(0, d.at)}<Text inverse>{under === undefined || under === '\n' ? ' ' : under}</Text>{under === '\n' ? '\n' : ''}{shown.slice(d.at + 1)}</Text>
+          : <Text><Text inverse> </Text><Text dimColor>{hint}</Text></Text>}
+      </Box>
+      {found.map((x) => <Text key={x.name} color={x === chosen ? 'green' : undefined}>  /{x.name}{x.arg ? ` ${x.arg}` : ''}<Text dimColor>  {x.help}</Text></Text>)}
+    </>
   );
 }
 
@@ -94,9 +122,10 @@ export function App({ c, onQuit, columns = 80, color = true }: { c: Controller; 
     <>
       <Static items={[BANNER, ...c.lines]}>{(l) => (l === BANNER ? <Banner key={l.id} columns={columns} color={color} /> : <Line key={l.id} l={l} />)}</Static>
       <Box flexDirection="column" marginTop={1}>
-        {p ? <PromptBox key={p.id} p={p} color={MODE_COLOR[mode]} /> : c.working ? <Laughing key={c.working} label={c.working} color={color} /> : null}
+        {!p && c.working ? <Laughing key={c.working} label={c.working} color={color} /> : null}
+        <Composer c={c} color={MODE_COLOR[mode]} />
         {c.state ? <Rail s={c.state} /> : null}
-        <Text><Text color={MODE_COLOR[mode]} bold>{mode.toUpperCase()}</Text><Text dimColor> {MODE_HINT[mode]} | Shift+Tab to switch{c.state ? ` | $${c.state.spentUsd.toFixed(2)} of $${c.state.budgetUsd.toFixed(2)}` : ''} | Ctrl+C to quit</Text></Text>
+        <Text><Text color={MODE_COLOR[mode]} bold>{mode.toUpperCase()}</Text><Text dimColor> {MODE_HINT[mode]} | Shift+Tab to switch | / for commands{c.state ? ` | $${c.state.spentUsd.toFixed(2)} of $${c.state.budgetUsd.toFixed(2)}` : ''} | Ctrl+C to quit</Text></Text>
       </Box>
     </>
   );

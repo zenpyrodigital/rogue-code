@@ -24,10 +24,16 @@ export interface CallContext {
   log(kind: LogKind, text: string): void;
 }
 
-export interface BuildJob { root: string; prompt: string; session?: string; tools: BuildTools; gate: Gate }
+export interface BuildJob {
+  root: string; prompt: string; session?: string; tools: BuildTools; gate: Gate;
+  /** Messages the user typed since the last look. */
+  notes(): string[];
+}
 
 /** The model behind Rogue. The workflow only knows this interface. */
 export interface Engine {
+  /** True for the demo, which cannot react to what the user types. */
+  scripted?: boolean;
   structured<S extends z.ZodType>(name: string, schema: S, prompt: string, ctx: CallContext): Promise<z.infer<S>>;
   build(job: BuildJob, ctx: CallContext): Promise<{ session: string; summary: string }>;
 }
@@ -83,11 +89,15 @@ export function fileChange(root: string, tool: string, input: Record<string, unk
   return { path, before, after: before.split(from).join(to) };
 }
 
+/** Where the API key comes from. A key the API turns down is dropped, so the next call asks for another. */
+export interface Auth { key(): Promise<string>; reject(): void }
+
 export class ClaudeEngine implements Engine {
   private totals = new Map<string, number>();
-  constructor(private key: string, private model = 'claude-opus-5-6') {}
+  constructor(private auth: Auth, private model = 'claude-opus-5-6') {}
 
-  private options(ctx: CallContext): Options {
+  private async options(ctx: CallContext): Promise<Options> {
+    const key = await this.auth.key();
     const home = join(homedir(), '.rogue', 'engine');
     mkdirSync(home, { recursive: true });
     const abort = new AbortController();
@@ -99,7 +109,7 @@ export class ClaudeEngine implements Engine {
       settingSources: [], strictMcpConfig: true,
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG,
-        ANTHROPIC_API_KEY: this.key, ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+        ANTHROPIC_API_KEY: key, ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
         CLAUDE_CONFIG_DIR: home, CLAUDE_AGENT_SDK_CLIENT_APP: `rogue-code/${VERSION}`,
       },
     };
@@ -107,6 +117,11 @@ export class ClaudeEngine implements Engine {
 
   private async drive(prompt: string, options: Options, ctx: CallContext) {
     for await (const m of query({ prompt, options })) {
+      // The SDK would retry a refused key for minutes, with nothing on screen.
+      if ((m.type === 'assistant' || (m.type === 'system' && m.subtype === 'api_retry')) && m.error === 'authentication_failed') {
+        this.auth.reject();
+        throw new Error('Anthropic did not accept that API key');
+      }
       if (m.type === 'assistant') {
         for (const b of m.message.content) if (b.type === 'text' && b.text.trim()) ctx.log('agent', b.text.trim());
       }
@@ -127,7 +142,7 @@ export class ClaudeEngine implements Engine {
   async structured<S extends z.ZodType>(name: string, schema: S, prompt: string, ctx: CallContext): Promise<z.infer<S>> {
     const { $schema: _, ...json } = z.toJSONSchema(schema) as Record<string, unknown>;
     const quiet = { ...ctx, log: () => {} };
-    const r = await this.drive(prompt, { ...this.options(ctx), tools: [], systemPrompt: SYSTEM, persistSession: false, outputFormat: { type: 'json_schema', schema: json } }, quiet);
+    const r = await this.drive(prompt, { ...await this.options(ctx), tools: [], systemPrompt: SYSTEM, persistSession: false, outputFormat: { type: 'json_schema', schema: json } }, quiet);
     const parsed = schema.safeParse(r.structured_output);
     if (!parsed.success) throw new Error(`The model's ${name} was not usable: ${z.prettifyError(parsed.error)}`);
     return parsed.data;
@@ -151,12 +166,17 @@ export class ClaudeEngine implements Engine {
       if (readFileSync(path, 'utf8') !== e.text) writeAtomic(path, e.text);
       return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `The user edited this change before accepting it, so ${path} differs from what you proposed. Read it again before you go on, and keep the user's edits.` } };
     };
+    // Hand over what the user typed as soon as a tool finishes, without breaking off the work.
+    const relay: HookCallback = async () => {
+      const notes = job.notes();
+      return notes.length ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `The user just sent this message. Take it into account now:\n${notes.join('\n')}` } } : {};
+    };
     const r = await this.drive(job.prompt, {
-      ...this.options(ctx), cwd: job.root, systemPrompt: BUILD, resume: job.session, maxTurns: 150,
+      ...await this.options(ctx), cwd: job.root, systemPrompt: BUILD, resume: job.session, maxTurns: 150,
       tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep'],
       mcpServers: { rogue: server(job.tools) },
       permissionMode: 'default',
-      hooks: { PreToolUse: [{ hooks: [guard], onFailure: 'block' }], PostToolUse: [{ hooks: [afterEdit] }] },
+      hooks: { PreToolUse: [{ hooks: [guard], onFailure: 'block' }], PostToolUse: [{ hooks: [afterEdit, relay] }] },
       canUseTool: async (name, input, { toolUseID }) => {
         // Rogue's own tools do their own asking, because they know the license and the command.
         if (name.startsWith('mcp__rogue__')) return { behavior: 'allow', updatedInput: input };

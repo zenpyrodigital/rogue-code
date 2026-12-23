@@ -3,19 +3,23 @@ import { z } from 'zod';
 import { Borrower } from './borrow.js';
 import { writeCredits } from './credits.js';
 import { BudgetError, type BuildTools, type CallContext, type Engine } from './engine.js';
-import { Gate, type UI } from './gate.js';
+import { Gate, Stopped, type UI } from './gate.js';
 import { Git } from './git.js';
 import type { Source } from './github.js';
+import { lookUp, type Library } from './library.js';
 import type { Sandbox } from './sandbox.js';
 import type { Store } from './store.js';
 import { Blueprint, Brief, FitReport, Proposal, Questions, ScoutPlan, type Stack, type State, type Vetted } from './types.js';
 import { applyFit, readmeExcerpt, scout, vet } from './vet.js';
 
-export class Stopped extends Error { constructor() { super('Stopped'); } }
-
-export interface Deps { ui: UI; engine: Engine; src: Source; sandbox: Sandbox; store: Store; signal: AbortSignal }
+export interface Deps { ui: UI; engine: Engine; src: Source; sandbox: Sandbox; store: Store; signal: AbortSignal;
+  library?: Library;
+  /** Tells the front end how to interrupt the model call that is running, if one is. */
+  interruptible?(stop: (() => void) | undefined): void;
+}
 
 const ATTEMPTS = 3;
+const said = (notes: string[]): string => (notes.length ? `\n\nThe user added this while you were working. Take it into account:\n${notes.join('\n')}` : '');
 const list = (xs: string[]): string => xs.map((x) => `- ${x}`).join('\n');
 
 export const show = {
@@ -58,54 +62,100 @@ export class Workflow {
   async run(): Promise<void> {
     const steps = { goal: this.goal, scout: this.scout, vet: this.vet, propose: this.propose, blueprint: this.blueprint, build: this.build, ship: this.ship };
     this.save();
-    while (this.state.step !== 'done') {
+    for (;;) {
       if (this.d.signal.aborted) throw new Stopped();
+      if (this.state.step === 'done') {
+        if (await this.more()) continue;
+        return;
+      }
       this.d.ui.log('step', this.state.step);
       try { await steps[this.state.step].call(this); } finally { this.d.ui.busy(null); }
     }
   }
+
+  /** The app is finished. Anything the user types becomes one more build task. */
+  private async more(): Promise<boolean> {
+    if (this.d.engine.scripted) return false;
+    const r = await this.d.ui.pick(`${this.state.brief!.name} is ready`, [{ value: 'home', label: 'Back to the start' }], 'or type what to change or add next');
+    if ('value' in r) return false;
+    const bp = this.state.blueprint!;
+    const tests = [...new Set(bp.tasks.filter((_, i) => this.state.tasks[i]!.status === 'done').map((t) => t.test))];
+    bp.tasks.push({
+      title: r.text.split('\n')[0]!.slice(0, 60), borrow: this.stack.repos.map((x) => x.repo),
+      detail: `The user asked for this change to the finished app:\n${r.text}\nAdd or extend automated tests so that the test command covers it.`,
+      test: (tests.length ? tests : bp.tasks.map((t) => t.test)).map((t) => `(${t})`).join(' && '),
+    });
+    this.state.tasks.push({ status: 'todo' });
+    this.next('build');
+    return true;
+  }
+
+  private callSignal?: AbortSignal;
 
   /** Run a model call; at the spend limit, ask before spending more. */
   private async call<T>(label: string, fn: (ctx: CallContext) => Promise<T>): Promise<T> {
     for (;;) {
       if (this.d.signal.aborted) throw new Stopped();
       const left = this.state.budgetUsd - this.state.spentUsd;
+      const esc = new AbortController();
+      const signal = AbortSignal.any([this.d.signal, esc.signal]);
       try {
         if (left <= 0.01) throw new BudgetError();
         this.d.ui.busy(label);
+        this.callSignal = signal;
+        this.d.interruptible?.(() => esc.abort());
         return await fn({
-          budgetUsd: left, signal: this.d.signal, log: (k, t) => this.d.ui.log(k, t),
+          budgetUsd: left, signal, log: (k, t) => this.d.ui.log(k, t),
           spent: (usd) => { this.state.spentUsd += usd; this.save(); },
         });
       } catch (e) {
         if (this.d.signal.aborted) throw new Stopped();
         this.d.ui.busy(null);
+        this.d.interruptible?.(undefined);
+        if (esc.signal.aborted) {
+          const r = await this.d.ui.pick('Interrupted', [{ value: 'go', label: 'Carry on' }, { value: 'stop', label: 'Stop here' }], 'or type what to do differently');
+          if ('value' in r && r.value === 'stop') throw new Stopped();
+          if ('text' in r) this.pending.push(r.text);
+          continue;
+        }
         const budget = e instanceof BudgetError;
         if (!budget) this.d.ui.log('error', (e as Error).message);
         const pick = await this.d.ui.choose(budget ? `Spend limit reached ($${this.state.spentUsd.toFixed(2)} of $${this.state.budgetUsd.toFixed(2)})` : `${label} failed`,
           budget ? [{ value: 'go', label: 'Add $5 and carry on' }, { value: 'stop', label: 'Stop here' }] : [{ value: 'go', label: 'Try again' }, { value: 'stop', label: 'Stop here' }]);
         if (pick === 'stop') throw new Stopped();
         if (budget) { this.state.budgetUsd = Math.max(this.state.budgetUsd, this.state.spentUsd) + 5; this.save(); }
-      } finally { this.d.ui.busy(null); }
+      } finally { this.d.ui.busy(null); this.callSignal = undefined; this.d.interruptible?.(undefined); }
     }
   }
 
+  /** Things the user said that no model call has seen yet. */
+  private pending: string[] = [];
+  private notes = (): string[] => [...this.pending.splice(0), ...this.d.ui.notes()];
+
   private ask<S extends z.ZodType>(label: string, name: string, schema: S, prompt: string): Promise<z.infer<S>> {
-    return this.call(label, (ctx) => this.d.engine.structured(name, schema, prompt, ctx));
+    let full = prompt;
+    return this.call(label, (ctx) => { full += said(this.notes()); return this.d.engine.structured(name, schema, full, ctx); });
   }
 
   /** Show a result and let the user accept it, ask for changes or stop. Returns the change asked for, or null. */
   private async checkpoint(title: string, inAuto: 'ask' | 'pass'): Promise<string | null> {
+    const early = this.notes();
+    if (early.length && !this.d.engine.scripted) return early.join('\n');
     if (inAuto === 'pass' && this.d.ui.mode() === 'auto') return null;
-    const pick = await this.d.ui.choose(title, [{ value: 'ok', label: 'Looks good, continue' }, { value: 'change', label: 'Change something' }, { value: 'stop', label: 'Stop here (rogue resume picks up later)' }]);
-    if (pick === 'stop') throw new Stopped();
-    return pick === 'ok' ? null : this.d.ui.ask('What should change?');
+    for (;;) {
+      const r = await this.d.ui.pick(title, [{ value: 'ok', label: 'Looks good, continue' }, { value: 'stop', label: 'Stop here', hint: 'it is saved' }], 'or type what to change');
+      if ('text' in r) {
+        if (!this.d.engine.scripted) return r.text;
+        this.d.ui.log('warn', 'The demo is scripted, so it cannot change its answers.');
+      } else if (r.value === 'stop') throw new Stopped();
+      else return null;
+    }
   }
 
   private async goal(): Promise<void> {
     const { idea } = this.state;
     const { questions } = await this.ask('Reading your idea', 'questions', Questions,
-      `Someone wants to build this:\n${idea}\n\nAsk the 3 to 5 questions whose answers would most change what gets built or which projects get reused. Include whether it is commercial, unless that is clear.`);
+      `Someone wants to build this:\n${idea}\n\nAsk them the 2 to 5 questions whose answers would most change what gets built or which projects get reused. Make them specific to this idea, never generic, and skip anything they already told you. Include whether it is commercial, unless that is clear. Offer realistic options for this idea; they can also type their own answer.`);
     const answers: string[] = [];
     for (const q of questions) answers.push(`Q: ${q.question}\nA: ${await this.d.ui.ask(q.question, q.options)}`);
     let prompt = `Write a one-page brief for this app. Keep must-haves to what a first version needs.\n\nIdea: ${idea}\n\n${answers.join('\n\n')}`;
@@ -119,11 +169,15 @@ export class Workflow {
   }
 
   private async scout(): Promise<void> {
-    let prompt = `Split this app into the 2 to 5 parts most worth reusing open source code for, and give GitHub searches for each. Make the first part "whole app", to find close matches to fork.\n\n${JSON.stringify(this.state.brief)}`;
+    const mine = this.d.library?.all() ?? [];
+    let prompt = `Split this app into the 2 to 5 parts most worth reusing open source code for, and give GitHub searches for each. Make the first part "whole app", to find close matches to fork.\n\n${JSON.stringify(this.state.brief)}\n\nThe user's own list of projects: ${JSON.stringify(mine.map(({ repo, description }) => ({ repo, description })))}`;
     for (;;) {
       const plan = await this.ask('Planning the search', 'search plan', ScoutPlan, prompt);
       this.d.ui.busy('Searching GitHub');
-      const found = await scout(this.d.src, plan, (s) => this.d.ui.log('info', s));
+      const saved = plan.fromList.filter((r) => mine.some((m) => m.repo === r));
+      const listed = await lookUp(this.d.src, saved, 'your list', (s) => this.d.ui.log('warn', s));
+      if (listed.length) this.d.ui.log('info', `From your list: ${listed.map((c) => c.repo).join(', ')}`);
+      const found = [...listed, ...(await scout(this.d.src, plan, (s) => this.d.ui.log('info', s))).filter((c) => !listed.some((l) => l.repo === c.repo))];
       this.d.ui.busy(null);
       const change = found.length === 0 ? 'Nothing was found. Use broader, more common words.' : await this.checkpoint(`Found ${found.length} projects. Vet them?`, 'pass');
       if (change === null) {
@@ -174,13 +228,17 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       }
       this.d.ui.log('doc', show.proposal(p, vetted));
       const ordered = [...p.stacks].sort((a, b) => Number(b.kind === p.recommended) - Number(a.kind === p.recommended));
-      const pick = await this.d.ui.choose<Stack['kind'] | 'change' | 'stop'>('Which stack?', [
+      const r = await this.d.ui.pick<Stack['kind'] | 'stop'>('Which stack?', [
         ...ordered.map((s) => ({ value: s.kind, label: `${s.kind[0]!.toUpperCase()}${s.kind.slice(1)}: ${s.title}`, hint: s.kind === p.recommended ? 'recommended' : `${s.newCodePercent}% new code` })),
-        { value: 'change', label: 'Change something' }, { value: 'stop', label: 'Stop here' }]);
+        { value: 'stop', label: 'Stop here' }], 'or type what to change');
+      if ('text' in r) { prompt += `\n\nYour last proposal: ${JSON.stringify(p)}\nThe user wants this changed: ${r.text}`; continue; }
+      const pick = r.value;
       if (pick === 'stop') throw new Stopped();
-      if (pick === 'change') { prompt += `\n\nYour last proposal: ${JSON.stringify(p)}\nThe user wants this changed: ${await this.d.ui.ask('What should change?')}`; continue; }
       this.state.proposal = p;
       this.state.chosen = pick;
+      // Projects worth building from are worth remembering.
+      const used = vetted.filter((v) => this.stack.repos.some((x) => x.repo === v.repo));
+      if (used.length && this.d.library && !this.d.engine.scripted) this.d.library.save(used);
       this.d.store.doc('4-proposal.md', `${show.proposal(p, vetted)}\nChosen: ${pick}\n`);
       return this.next('blueprint');
     }
@@ -240,7 +298,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
         if (!v.ok) throw new Error(v.message);
         const cmd = v.command ?? command;
         log(`$ ${cmd}`);
-        const r = await this.d.sandbox.run(cmd, { signal: this.d.signal });
+        const r = await this.d.sandbox.run(cmd, { signal: this.callSignal ?? this.d.signal });
         return `${v.command && v.command !== command ? `The user changed the command to: ${cmd}\n` : ''}exit ${r.code}\n${r.output}`;
       },
       decide: (q, options) => this.d.ui.ask(q, options),
@@ -274,6 +332,14 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     this.save();
   }
 
+  private make(label: string, prompt: string, session?: string): Promise<{ session: string; summary: string }> {
+    let full = prompt;
+    return this.call(label, (ctx) => {
+      full += said(this.notes());
+      return this.d.engine.build({ root: this.d.store.root, prompt: full, session, tools: this.tools(), gate: this.gate, notes: this.notes }, ctx);
+    });
+  }
+
   private async task(i: number): Promise<void> {
     const bp = this.state.blueprint!;
     const t = bp.tasks[i]!;
@@ -286,8 +352,9 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     let prompt = first;
     let session: string | undefined;
     for (let tries = 1; ; tries++) {
-      const r = await this.call(title, (ctx) => this.d.engine.build({ root: this.d.store.root, prompt, session, tools: this.tools(), gate: this.gate }, ctx));
-      session = r.session;
+      session = (await this.make(title, prompt, session)).session;
+      // Said too late for the last tool call: act on it before testing.
+      for (let late = this.notes(); late.length && !this.d.engine.scripted; late = this.notes()) session = (await this.make(title, late.join('\n'), session)).session;
       await this.d.ui.leftPlanMode();
       this.d.ui.busy(`Testing: ${t.test}`);
       const test = await this.d.sandbox.run(t.test, { signal: this.d.signal });
@@ -304,11 +371,12 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       prompt = `The test \`${t.test}\` failed with exit code ${test.code}. Fix the cause.\n\n${test.output.slice(-8000)}`;
       if (tries < ATTEMPTS) continue;
 
-      const pick = await this.d.ui.choose(`"${t.title}" still fails after ${tries} tries`, [
-        { value: 'retry', label: 'Try again' }, { value: 'hint', label: 'Give it a hint' },
-        { value: 'redo', label: 'Undo this task and start it over' }, { value: 'skip', label: 'Undo this task and skip it' }, { value: 'stop', label: 'Stop here' }]);
+      const r = await this.d.ui.pick(`"${t.title}" still fails after ${tries} tries`, [
+        { value: 'retry', label: 'Try again' },
+        { value: 'redo', label: 'Undo this task and start it over' }, { value: 'skip', label: 'Undo this task and skip it' }, { value: 'stop', label: 'Stop here' }], 'or type a hint');
+      if ('text' in r) { prompt += `\n\nThe user suggests: ${r.text}`; continue; }
+      const pick = r.value;
       if (pick === 'stop') throw new Stopped();
-      if (pick === 'hint') prompt += `\n\nThe user suggests: ${await this.d.ui.ask('Your hint')}`;
       if (pick === 'redo' || pick === 'skip') await this.undoTask();
       if (pick === 'redo') { prompt = first; session = undefined; tries = 0; }
       if (pick === 'skip') { this.state.tasks[i] = { status: 'skipped' }; this.state.taskBase = undefined; return this.save(); }
@@ -338,14 +406,12 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       const pick = await this.d.ui.choose('The finished app has problems', [{ value: 'fix', label: 'Have Rogue fix it' }, { value: 'ship', label: 'Finish anyway' }, { value: 'stop', label: 'Stop here' }]);
       if (pick === 'stop') throw new Stopped();
       if (pick === 'fix') {
-        await this.call('Fixing the app', (ctx) => this.d.engine.build({ root: this.d.store.root, tools: this.tools(), gate: this.gate,
-          prompt: `The app is built but has problems. Fix them.\nFailing tests: ${bp.tasks.filter((t) => failed.includes(t.title)).map((t) => t.test).join('; ') || 'none'}\n${started === false ? `\`${bp.start}\` did not answer at http://127.0.0.1:${bp.health!.port}${bp.health!.path}` : ''}` }, ctx));
+        await this.make('Fixing the app', `The app is built but has problems. Fix them.\nFailing tests: ${bp.tasks.filter((t) => failed.includes(t.title)).map((t) => t.test).join('; ') || 'none'}\n${started === false ? `\`${bp.start}\` did not answer at http://127.0.0.1:${bp.health!.port}${bp.health!.path}` : ''}`);
         await this.git.commit('Fix problems found before shipping');
         return; // the ship step runs again from the top
       }
     }
-    await this.call('Writing the README', (ctx) => this.d.engine.build({ root: this.d.store.root, tools: this.tools(), gate: this.gate,
-      prompt: `Write README.md for this app: what it does, how to install, start and test it, and its environment variables. Check the real files first. Point to BORROWED.md for credits. Start command: ${bp.start}. Change nothing else.` }, ctx));
+    await this.make('Writing the README', `Write README.md for this app: what it does, how to install, start and test it, and its environment variables. Check the real files first. Point to BORROWED.md for credits. Start command: ${bp.start}. Change nothing else.`);
     const { kept, packages } = await writeCredits(this.d.store.root, this.state, this.d.src);
     await this.git.commit('Add README and credits');
     const flagged = packages.reduce((n, p) => n + p.flagged.length, 0);

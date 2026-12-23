@@ -20,6 +20,14 @@ export class FakeUI implements UI {
   async leftPlanMode() { if (this.m === 'plan') throw new Error('would wait in plan mode'); }
   edits: string[] = []; opened: string[] = [];
   async edit(_p: string, t: string) { this.opened.push(t); return this.edits.shift() ?? null; }
+  queued: string[] = [];
+  notes() { return this.queued.splice(0); }
+  async pick<T extends string>(t: string, c: Choice<T>[]): Promise<{ value: T } | { text: string }> {
+    const a = this.answer(t);
+    if (a.startsWith('text:')) return { text: a.slice(5) };
+    if (!c.some((x) => x.value === a)) throw new Error(`"${a}" is not offered for: ${t}`);
+    return { value: a as T };
+  }
   private answer(title: string): string {
     this.asked.push(title);
     const r = this.rules.find(([re]) => re.test(title));
@@ -39,6 +47,7 @@ export class FakeSource implements Source {
   async search(q: string, part: string) {
     return Object.keys(this.repos).filter((r) => r.includes(q) || part === 'whole app').map((repo) => ({ repo, part, description: 'x', url: '', stars: 100, pushedAt: new Date().toISOString(), archived: false, sizeKb: 1 }));
   }
+  async repo(name: string, part: string) { if (!this.repos[name]) throw new Error('404'); return (await this.search('', 'whole app')).find((c) => c.repo === name && (c.part = part))!; }
   async head() { return 'a'.repeat(40); }
   async tree(repo: string): Promise<Tree> {
     return { truncated: false, files: Object.entries(this.repos[repo]!).map(([path, c]) => ({ path, size: c.length, mode: this.links.includes(path) ? '120000' : '100644' })) };

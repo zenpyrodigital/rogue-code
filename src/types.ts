@@ -8,6 +8,14 @@ export type Step = (typeof STEPS)[number];
 
 // ---- What the model returns. Each schema is also sent to it as JSON Schema. ----
 
+export const Intent = z.object({
+  action: z.enum(['build', 'scout', 'reply']),
+  name: z.string().describe('build: a short product name, 1-3 words. Otherwise empty'),
+  idea: z.string().describe('build: what they want, in full, with every detail they gave. Otherwise empty'),
+  query: z.string().describe('scout: 2-3 plain keywords for a GitHub search. Otherwise empty'),
+  reply: z.string().describe('reply: what to say back. Otherwise empty'),
+});
+
 export const Questions = z.object({
   questions: z.array(z.object({
     question: z.string(),
@@ -31,6 +39,7 @@ export const ScoutPlan = z.object({
     queries: z.array(z.string()).min(1).max(3)
       .describe('GitHub repository searches: 2-3 plain keywords each, no qualifiers'),
   })).min(1).max(5),
+  fromList: z.array(z.string()).max(8).describe("owner/name of projects on the user's own list that could really help here. Usually none or a few"),
 });
 export type ScoutPlan = z.infer<typeof ScoutPlan>;
 

@@ -16,6 +16,7 @@ const requests: any[] = [];
 const http = createServer(async (req, res) => {
   let raw = ''; for await (const c of req) raw += c;
   if (!req.url!.startsWith('/v1/messages') || req.url!.includes('count_tokens')) return void res.writeHead(404, { 'content-type': 'application/json' }).end('{"type":"error","error":{"type":"not_found_error","message":"no"}}');
+  if (req.headers['x-api-key'] === 'sk-bad') return void res.writeHead(401, { 'content-type': 'application/json' }).end('{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}');
   const body = JSON.parse(raw);
   const main = body.tools?.length > 0;
   if (main) requests.push(body);
@@ -38,13 +39,15 @@ const http = createServer(async (req, res) => {
 before(async () => { await new Promise<void>((r) => http.listen(0, '127.0.0.1', r)); process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${(http.address() as AddressInfo).port}`; process.env.HOME = tmp(); });
 after(() => { http.closeAllConnections(); http.close(); });
 
+let rejected = 0;
+const auth = { key: async () => 'sk-test', reject: () => { rejected++; } };
 const ctx = (): CallContext & { usd: number } => { const c = { usd: 0, budgetUsd: 5, signal: new AbortController().signal, spent: (n: number) => { c.usd += n; }, log: () => {} }; return c; };
 
 test('structured answers come back typed, with cost', async () => {
   const brief = { name: 'n', summary: 's', users: 'u', mustHaves: ['m'], outOfScope: [], commercial: false };
   script = [(b) => { const t = b.tools.find((x: any) => /structured/i.test(x.name)); return [{ type: 'tool_use', name: t.name, input: brief }]; }];
   const c = ctx();
-  assert.deepEqual(await new ClaudeEngine('sk-test').structured('brief', Brief, 'go', c), brief);
+  assert.deepEqual(await new ClaudeEngine(auth).structured('brief', Brief, 'go', c), brief);
   assert.ok(c.usd > 0);
   assert.equal(requests[0].model, 'claude-opus-5-6');
 }, );
@@ -60,7 +63,7 @@ test('build: escapes are denied, edits and commands go through the gate', async 
   ];
   const tools: BuildTools = { run: async (c) => { ran.push(c); return 'exit 0'; }, list: async () => '', read: async () => '', borrow: async () => '', decide: async () => '' };
   const ui = new FakeUI('approve', [[/^Write a\.txt$/, 'yes']]);
-  const r = await new ClaudeEngine('sk-test').build({ root, prompt: 'go', tools, gate: new Gate(ui) }, ctx());
+  const r = await new ClaudeEngine(auth).build({ root, prompt: 'go', tools, gate: new Gate(ui), notes: () => [] }, ctx());
   assert.equal(r.summary, 'Built it.');
   assert.ok(!existsSync(outside));
   assert.equal(readFileSync(join(root, 'a.txt'), 'utf8'), 'hello');
@@ -82,9 +85,19 @@ test('build: the file ends up exactly as the user edited it, and the model is to
   const none = async () => '';
   const ui = new FakeUI('approve', [[/with your edits/, 'yes'], [/^(Write|Edit)/, 'edit']]);
   ui.edits = ['mine\n', 'one\nmy two   \nthree\n'];
-  await new ClaudeEngine('sk-test').build({ root, prompt: 'go', tools: { run: none, list: none, read: none, borrow: none, decide: none }, gate: new Gate(ui) }, ctx());
+  await new ClaudeEngine(auth).build({ root, prompt: 'go', tools: { run: none, list: none, read: none, borrow: none, decide: none }, gate: new Gate(ui), notes: () => [] }, ctx());
   assert.equal(readFileSync(a, 'utf8'), 'mine\n');
   assert.equal(readFileSync(b, 'utf8'), 'one\nmy two   \nthree\n');
   assert.deepEqual(ui.opened, ['model', 'one\nTWO\nthree\n'], 'the editor opens the whole proposed file');
   assert.match(JSON.stringify(requests[1].messages), /user edited this change/);
+});
+test('messages typed during a build reach the model after the next tool call', async () => {
+  const root = tmp(); requests.length = 0; const none = async () => ''; const typed = ['use tabs please'];
+  script = [() => [{ type: 'tool_use', name: 'mcp__rogue__run_command', input: { command: 'ls' } }], () => [{ type: 'text', text: 'ok' }]];
+  await new ClaudeEngine(auth).build({ root, prompt: 'go', tools: { run: none, list: none, read: none, borrow: none, decide: none }, gate: new Gate(new FakeUI('auto')), notes: () => typed.splice(0) }, ctx());
+  assert.match(JSON.stringify(requests[1].messages), /use tabs please/);
+});
+test('a refused key is dropped', async () => {
+  await assert.rejects(new ClaudeEngine({ ...auth, key: async () => 'sk-bad' }).structured('brief', Brief, 'x', ctx()), /did not accept/);
+  assert.equal(rejected, 1);
 });

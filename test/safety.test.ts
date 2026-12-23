@@ -65,7 +65,7 @@ test('borrowing applies the license of each folder and file', async () => {
 });
 test('declining a copyleft license copies nothing', async () => {
   const root = tmp(); const state = stateWith('a/b');
-  const ui = new FakeUI('auto', [[/License check/, 'no'], [/instead/, 'use another']]);
+  const ui = new FakeUI('auto', [[/License check/, 'text:use another']]);
   const b = new Borrower(root, new FakeSource({ 'a/b': { COPYING: GPL, 'x.ts': '1' } }), state, new Gate(ui), () => {});
   await assert.rejects(b.borrow('a/b', 'x.ts', 'x.ts', ''), /use another/);
   assert.ok(!existsSync(join(root, 'x.ts')) && state.borrowed.length === 0);
@@ -95,7 +95,7 @@ test('editing asks again before applying, and a cancelled edit changes nothing',
   const ui = new FakeUI('approve', [[/with your edits/, 'yes'], [/^T$/, 'edit']]); ui.edits = ['z'];
   assert.deepEqual(await new Gate(ui).check(r), { ok: true, text: 'z' });
   assert.deepEqual(ui.asked, ['T', 'T (with your edits)']);
-  const no = new FakeUI('approve', [[/with your edits/, 'no'], [/^T$/, 'edit'], [/instead/, 'stop']]); no.edits = ['z'];
+  const no = new FakeUI('approve', [[/with your edits/, 'no'], [/^T$/, 'edit']]); no.edits = ['z'];
   assert.equal((await new Gate(no).check(r)).ok, false);
 });
 test('the proposed file is worked out from the call', () => {

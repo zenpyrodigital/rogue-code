@@ -1,11 +1,22 @@
 import { editorCommand, openEditor } from './editor.js';
-import type { Choice, LogKind, UI } from './gate.js';
+import { Stopped, type Choice, type LogKind, type Pick, type UI } from './gate.js';
 import { MODES, type Mode, type State } from './types.js';
 
 export interface LogLine { id: number; kind: LogKind; text: string }
-export type Prompt =
-  | { id: number; type: 'choose'; title: string; body?: string; choices: Choice[]; done(v: string): void }
-  | { id: number; type: 'ask'; title: string; options: string[]; initial: string; done(v: string): void };
+export interface Prompt {
+  id: number;
+  /** Null for the opening box, which asks nothing. */
+  title: string | null;
+  body?: string;
+  choices: Choice[];
+  /** Greyed text in the empty box. Null when only a choice will do. */
+  hint: string | null;
+  initial: string;
+  /** Typed text is masked, and never logged or kept. */
+  secret: boolean;
+  done(p: Pick): void;
+  drop(): void;
+}
 
 /** Repo text and model output are printed to the terminal, so drop control codes that could fake or hide output. */
 export const clean = (s: string): string =>
@@ -22,7 +33,13 @@ export class Controller implements UI {
   private current: Mode;
   private n = 0;
   private listeners = new Set<() => void>();
-  private waiting: (() => void)[] = [];
+  private waiting: { go(): void; drop(): void }[] = [];
+  private queue: string[] = [];
+  history: string[] = [];
+  /** Runs a slash command. False means there is no such command here. */
+  onCommand?: (name: string, arg: string) => boolean;
+  /** Set while a model call can be interrupted. */
+  interrupt?: () => void;
   onMode?: (m: Mode) => void;
   /** Set by the app: hands the terminal to another program while `fn` runs. */
   suspend?: (fn: () => Promise<void>) => Promise<void>;
@@ -41,7 +58,7 @@ export class Controller implements UI {
     if (mode === this.current) return;
     this.current = mode;
     this.onMode?.(mode);
-    if (mode !== 'plan') for (const w of this.waiting.splice(0)) w();
+    if (mode !== 'plan') for (const w of this.waiting.splice(0)) w.go();
     this.changed();
   }
   cycleMode(): void { this.setMode(MODES[(MODES.indexOf(this.current) + 1) % MODES.length]!); }
@@ -49,22 +66,69 @@ export class Controller implements UI {
   leftPlanMode(): Promise<void> {
     if (this.current !== 'plan') return Promise.resolve();
     if (this.waiting.length === 0) this.log('warn', 'Paused: plan mode does not touch app code. Press Shift+Tab to carry on.');
-    return new Promise((r) => this.waiting.push(r));
+    return new Promise((go, fail) => this.waiting.push({ go, drop: () => fail(new Stopped()) }));
   }
 
-  private push(make: (id: number, done: (v: string) => void) => Prompt): Promise<string> {
-    return new Promise((resolve) => {
+  private push(p: Partial<Prompt>): Promise<Pick> {
+    return new Promise((resolve, reject) => {
       const id = this.n++;
-      this.prompts = [...this.prompts, make(id, (v) => {
-        this.prompts = this.prompts.filter((p) => p.id !== id);
-        this.changed();
-        resolve(v);
-      })];
+      const close = (): void => { this.prompts = this.prompts.filter((x) => x.id !== id); this.changed(); };
+      this.prompts = [...this.prompts, {
+        id, title: null, choices: [], hint: null, initial: '', secret: false, ...p,
+        done: (r) => { close(); resolve(r); }, drop: () => { close(); reject(new Stopped()); },
+      }];
       this.changed();
     });
   }
 
-  choose<T extends string>(title: string, choices: Choice<T>[], body?: string): Promise<T> {
+  /** What the user sent from the input box: a command, an answer, or a message for later. */
+  submit(raw: string): void {
+    const text = raw.trim();
+    const p = this.prompts[0];
+    if (p?.secret) { if (text) p.done({ text }); return; }
+    if (!text) return;
+    this.history = [...this.history.filter((h) => h !== text), text];
+    const cmd = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(text);
+    if (cmd) {
+      this.log('you', text);
+      if (!this.onCommand?.(cmd[1]!, cmd[2]?.trim() ?? '')) this.log('warn', `There is no /${cmd[1]} here. Type /help to see what there is.`);
+      return;
+    }
+    const n = /^[1-9]$/.test(text) ? p?.choices[Number(text) - 1] : undefined;
+    if (p && n) return p.done({ value: n.value });
+    this.log('you', text);
+    if (p && p.hint !== null) return p.done({ text });
+    this.queue.push(text);
+    this.log('info', p ? 'Noted for later. This one needs one of the choices above.' : 'Noted. Rogue will use it at the next step.');
+  }
+  notes(): string[] { return this.queue.splice(0); }
+
+  /** Leave the current project: anything still waiting for the user ends with `Stopped`. */
+  reset(): void {
+    for (const p of [...this.prompts]) p.drop();
+    for (const w of this.waiting.splice(0)) w.drop();
+    this.queue = [];
+    this.interrupt = undefined;
+    this.state = null;
+    this.working = null;
+    this.changed();
+  }
+
+  /** The opening box: free text, nothing asked. */
+  async message(hint: string): Promise<string> { const r = await this.push({ hint }); return 'text' in r ? r.text : r.value; }
+  async secret(title: string, body: string): Promise<string> {
+    const r = await this.push({ title, body, hint: 'paste it here', secret: true });
+    return 'text' in r ? r.text : r.value;
+  }
+
+  async choose<T extends string>(title: string, choices: Choice<T>[], body?: string): Promise<T> {
+    return (await this.menu(title, choices, null, body) as { value: T }).value;
+  }
+  pick<T extends string>(title: string, choices: Choice<T>[], hint: string, body?: string): Promise<Pick<T>> {
+    return this.menu(title, choices, hint, body);
+  }
+
+  private menu<T extends string>(title: string, choices: Choice<T>[], hint: string | null, body?: string): Promise<Pick<T>> {
     let shown = body === undefined ? undefined : clean(body);
     const lines = shown?.split('\n') ?? [];
     if (lines.length > BODY_LINES) {
@@ -72,7 +136,7 @@ export class Controller implements UI {
       this.log('doc', `${title}\n${shown}`);
       shown = [...lines.slice(0, BODY_LINES), `... ${lines.length - BODY_LINES} more lines: scroll up for all of it`].join('\n');
     }
-    return this.push((id, done) => ({ id, type: 'choose', title: clean(title), body: shown, choices: choices.map((c) => ({ ...c, label: clean(c.label) })), done })) as Promise<T>;
+    return this.push({ title: clean(title), body: shown, choices: choices.map((c) => ({ ...c, label: clean(c.label) })), hint }) as Promise<Pick<T>>;
   }
 
   async edit(path: string, text: string): Promise<string | null> {
@@ -86,7 +150,10 @@ export class Controller implements UI {
     return null;
   }
 
-  ask(question: string, options: string[] = [], initial = ''): Promise<string> {
-    return this.push((id, done) => ({ id, type: 'ask', title: clean(question), options: options.map(clean), initial, done }));
+  async ask(question: string, options: string[] = [], initial = ''): Promise<string> {
+    const r = await this.push({ title: clean(question), choices: options.map((o) => ({ value: o, label: clean(o) })), initial, hint: options.length ? 'or type your own answer' : 'type your answer' });
+    // Keep the question in the scrollback, next to its answer.
+    if ('value' in r) this.log('you', `${question} ${r.value}`);
+    return 'text' in r ? r.text : r.value;
   }
 }
