@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { Borrower, suspicious } from '../src/borrow.js';
+import { clean } from '../src/controller.js';
+import { checkBuiltin } from '../src/engine.js';
+import { confine, Gate } from '../src/gate.js';
+import { Git } from '../src/git.js';
+import { dockerArgs } from '../src/sandbox.js';
+import { writeAtomic } from '../src/store.js';
+import { FakeSource, FakeUI, GPL, MIT, stateWith, tmp } from './helpers.js';
+
+test('paths stay inside the app folder', () => {
+  const root = tmp(); const other = tmp();
+  symlinkSync(other, join(root, 'link'));
+  assert.equal(confine(root, 'src/new/a.ts', true), join(root, 'src/new/a.ts'));
+  assert.equal(confine(root, '..foo/a', true), join(root, '..foo/a'));
+  for (const p of ['../x', '/etc/passwd', 'link/x', '.git/hooks/pre-commit', '.GIT/config', 'sub/.git/config', '.rogue/state.json', 'BORROWED.md', 'notice', '.']) {
+    assert.throws(() => confine(root, p, true), Error, p);
+  }
+});
+test('built-in tools are limited to the app folder, and shells are refused', () => {
+  const root = tmp();
+  assert.equal(checkBuiltin(root, 'Read', { file_path: join(root, 'a') }), null);
+  assert.match(checkBuiltin(root, 'Read', { file_path: '/etc/passwd' })!, /outside/);
+  assert.match(checkBuiltin(root, 'Bash', { command: 'ls' })!, /not available/);
+  assert.ok(checkBuiltin(root, 'Glob', { pattern: '../**' }));
+  assert.ok(checkBuiltin(root, 'Grep', { pattern: 'x', path: '/' }));
+});
+test('a planted symlink is replaced, not followed', () => {
+  const root = tmp(); const victim = join(tmp(), 'v'); writeFileSync(victim, 'safe');
+  symlinkSync(victim, join(root, 'NOTICE'));
+  writeAtomic(join(root, 'NOTICE'), 'new');
+  assert.equal(readFileSync(victim, 'utf8'), 'safe');
+  assert.equal(readFileSync(join(root, 'NOTICE'), 'utf8'), 'new');
+});
+test('modes: approve asks, always is remembered, auto passes, force always asks', async () => {
+  const ui = new FakeUI('approve', [[/one/, 'always'], [/forced/, 'yes']]);
+  const g = new Gate(ui); const r = { kind: 'edit' as const, body: '', key: 'edit' };
+  await g.check({ ...r, title: 'one' }); await g.check({ ...r, title: 'one' });
+  assert.equal(ui.asked.length, 1);
+  ui.m = 'auto';
+  await g.check({ ...r, key: 'z', title: 'anything' });
+  await g.check({ ...r, title: 'forced', force: true });
+  assert.deepEqual(ui.asked, ['one', 'forced']);
+  ui.m = 'plan';
+  await assert.rejects(g.check({ ...r, title: 'one' }), /plan mode/);
+});
+test('borrowing applies the license of each folder and file', async () => {
+  const root = tmp(); const state = stateWith('a/b');
+  const src = new FakeSource({ 'a/b': { LICENSE: MIT, 'src/ok.ts': 'ok', 'src/link': '/etc/passwd', 'src/ee/LICENSE': 'All rights reserved', 'src/ee/paid.ts': 'no', 'src/g.ts': '// SPDX-License-Identifier: GPL-3.0-only' } }, ['src/link']);
+  const ui = new FakeUI('auto', [[/License check/, 'yes']]);
+  const b = new Borrower(root, src, state, new Gate(ui), () => {});
+  const out = await b.borrow('a/b', 'src', 'lib', 'why');
+  assert.match(out, /Copied 2/);
+  assert.ok(existsSync(join(root, 'lib/ok.ts')) && !existsSync(join(root, 'lib/ee')) && !existsSync(join(root, 'lib/link')));
+  assert.equal(ui.asked.length, 1, 'GPL file asked even in auto mode');
+  assert.deepEqual(state.borrowed.map((x) => x.license).sort(), ['GPL-3.0-only', 'MIT']);
+  await assert.rejects(b.read('a/b', 'src/ee/paid.ts'), /reference only/);
+  await assert.rejects(b.borrow('x/y', 'src', 'lib', ''), /not part of the approved stack/);
+  await assert.rejects(b.borrow('a/b', 'src/ok.ts', '../out.ts', ''), /outside/);
+});
+test('declining a copyleft license copies nothing', async () => {
+  const root = tmp(); const state = stateWith('a/b');
+  const ui = new FakeUI('auto', [[/License check/, 'no'], [/instead/, 'use another']]);
+  const b = new Borrower(root, new FakeSource({ 'a/b': { COPYING: GPL, 'x.ts': '1' } }), state, new Gate(ui), () => {});
+  await assert.rejects(b.borrow('a/b', 'x.ts', 'x.ts', ''), /use another/);
+  assert.ok(!existsSync(join(root, 'x.ts')) && state.borrowed.length === 0);
+});
+test('suspicious files are flagged', () => {
+  assert.deepEqual(suspicious('a.js', Buffer.from('eval(atob("x"))')), ['runs encoded code']);
+  assert.deepEqual(suspicious('package.json', Buffer.from('{"scripts":{"postinstall":"x"}}')), ['has an install script']);
+  assert.deepEqual(suspicious('a.png', Buffer.from([0, 1])), []);
+});
+test('terminal control codes are stripped', () => assert.equal(clean('a\x1b[2J\x1b]0;x\x07b\u202Ec\rd'), 'abcd'));
+test('containers cannot see git data, and odd paths are refused', () => {
+  const a = dockerArgs('/tmp/my app', 'img', 'n', 'ls').join(' ');
+  assert.match(a, /--tmpfs \/app\/\.git/); assert.match(a, /--cap-drop ALL/);
+  assert.throws(() => dockerArgs('/tmp/a,b', 'i', 'n', 'ls'));
+});
+test('git: rollback restores the folder; nested repos are refused', async () => {
+  const root = tmp(); writeFileSync(join(root, 'a'), '1');
+  const g = new Git(root); await g.init(); const base = await g.head();
+  writeFileSync(join(root, 'a'), '2'); writeFileSync(join(root, 'b'), 'new');
+  await g.rollback(base);
+  assert.equal(readFileSync(join(root, 'a'), 'utf8'), '1'); assert.ok(!existsSync(join(root, 'b')));
+  mkdirSync(join(root, 'sub')); execFileSync('git', ['init', '-q', join(root, 'sub')]);
+  await assert.rejects(g.commit('x'), /Nested git/);
+});

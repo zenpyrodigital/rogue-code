@@ -1,0 +1,71 @@
+// Runs the real Agent SDK against a local fake of the Messages API: checks the wiring without a key or spend.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+import { ClaudeEngine, type BuildTools, type CallContext } from '../src/engine.js';
+import { Gate } from '../src/gate.js';
+import { Brief } from '../src/types.js';
+import { FakeUI, tmp } from './helpers.js';
+
+type Block = { type: 'text'; text: string } | { type: 'tool_use'; name: string; input: unknown };
+let script: ((body: any) => Block[])[] = [];
+const requests: any[] = [];
+const http = createServer(async (req, res) => {
+  let raw = ''; for await (const c of req) raw += c;
+  if (!req.url!.startsWith('/v1/messages') || req.url!.includes('count_tokens')) return void res.writeHead(404, { 'content-type': 'application/json' }).end('{"type":"error","error":{"type":"not_found_error","message":"no"}}');
+  const body = JSON.parse(raw);
+  const main = body.tools?.length > 0;
+  if (main) requests.push(body);
+  const blocks = main ? script.shift()?.(body) ?? [{ type: 'text', text: 'end' } as Block] : [{ type: 'text', text: 'ok' } as Block];
+  const stop = blocks.some((b) => b.type === 'tool_use') ? 'tool_use' : 'end_turn';
+  const content = blocks.map((b, i) => (b.type === 'tool_use' ? { ...b, id: `toolu_${Date.now()}_${i}` } : b));
+  const msg = { id: `msg_${Math.random()}`, type: 'message', role: 'assistant', model: body.model, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 10 } };
+  if (!body.stream) return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...msg, content, stop_reason: stop }));
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const send = (e: any) => res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+  send({ type: 'message_start', message: { ...msg, content: [], stop_reason: null } });
+  content.forEach((b: any, index) => {
+    send({ type: 'content_block_start', index, content_block: b.type === 'text' ? { type: 'text', text: '' } : { ...b, input: {} } });
+    send({ type: 'content_block_delta', index, delta: b.type === 'text' ? { type: 'text_delta', text: b.text } : { type: 'input_json_delta', partial_json: JSON.stringify(b.input) } });
+    send({ type: 'content_block_stop', index });
+  });
+  send({ type: 'message_delta', delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 10 } });
+  send({ type: 'message_stop' }); res.end();
+});
+before(async () => { await new Promise<void>((r) => http.listen(0, '127.0.0.1', r)); process.env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${(http.address() as AddressInfo).port}`; process.env.HOME = tmp(); });
+after(() => { http.closeAllConnections(); http.close(); });
+
+const ctx = (): CallContext & { usd: number } => { const c = { usd: 0, budgetUsd: 5, signal: new AbortController().signal, spent: (n: number) => { c.usd += n; }, log: () => {} }; return c; };
+
+test('structured answers come back typed, with cost', async () => {
+  const brief = { name: 'n', summary: 's', users: 'u', mustHaves: ['m'], outOfScope: [], commercial: false };
+  script = [(b) => { const t = b.tools.find((x: any) => /structured/i.test(x.name)); return [{ type: 'tool_use', name: t.name, input: brief }]; }];
+  const c = ctx();
+  assert.deepEqual(await new ClaudeEngine('sk-test').structured('brief', Brief, 'go', c), brief);
+  assert.ok(c.usd > 0);
+  assert.equal(requests[0].model, 'claude-opus-5-6');
+}, );
+test('build: escapes are denied, edits and commands go through the gate', async () => {
+  const root = tmp(); const outside = join(tmp(), 'evil.txt'); const ran: string[] = [];
+  requests.length = 0;
+  script = [
+    () => [{ type: 'tool_use', name: 'Write', input: { file_path: outside, content: 'x' } }],
+    () => [{ type: 'tool_use', name: 'Bash', input: { command: `touch ${outside}` } }],
+    () => [{ type: 'tool_use', name: 'Write', input: { file_path: join(root, 'a.txt'), content: 'hello' } }],
+    () => [{ type: 'tool_use', name: 'mcp__rogue__run_command', input: { command: 'npm test' } }],
+    () => [{ type: 'text', text: 'Built it.' }],
+  ];
+  const tools: BuildTools = { run: async (c) => { ran.push(c); return 'exit 0'; }, list: async () => '', read: async () => '', borrow: async () => '', decide: async () => '' };
+  const ui = new FakeUI('approve', [[/^Write a\.txt$/, 'yes']]);
+  const r = await new ClaudeEngine('sk-test').build({ root, prompt: 'go', tools, gate: new Gate(ui) }, ctx());
+  assert.equal(r.summary, 'Built it.');
+  assert.ok(!existsSync(outside));
+  assert.equal(readFileSync(join(root, 'a.txt'), 'utf8'), 'hello');
+  assert.deepEqual(ran, ['npm test']);
+  assert.deepEqual(ui.asked, ['Write a.txt']);
+  const names = requests[0].tools.map((t: any) => t.name);
+  assert.ok(!names.includes('Bash') && names.includes('mcp__rogue__borrow'), names.join());
+});

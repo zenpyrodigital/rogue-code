@@ -1,0 +1,132 @@
+import { z } from 'zod';
+
+export const MODES = ['plan', 'approve', 'auto'] as const;
+export type Mode = (typeof MODES)[number];
+
+export const STEPS = ['goal', 'scout', 'vet', 'propose', 'blueprint', 'build', 'ship'] as const;
+export type Step = (typeof STEPS)[number];
+
+// ---- What the model returns. Each schema is also sent to it as JSON Schema. ----
+
+export const Questions = z.object({
+  questions: z.array(z.object({
+    question: z.string(),
+    options: z.array(z.string()).describe('2-4 short likely answers'),
+  })).min(1).max(5),
+});
+
+export const Brief = z.object({
+  name: z.string().describe('Short product name'),
+  summary: z.string(),
+  users: z.string(),
+  mustHaves: z.array(z.string()).min(1),
+  outOfScope: z.array(z.string()),
+  commercial: z.boolean().describe('Will it be sold or used in a business?'),
+});
+export type Brief = z.infer<typeof Brief>;
+
+export const ScoutPlan = z.object({
+  parts: z.array(z.object({
+    name: z.string().describe('A part of the app, or "whole app"'),
+    queries: z.array(z.string()).min(1).max(3)
+      .describe('GitHub repository searches: 2-3 plain keywords each, no qualifiers'),
+  })).min(1).max(5),
+});
+export type ScoutPlan = z.infer<typeof ScoutPlan>;
+
+export const FitReport = z.object({
+  repos: z.array(z.object({
+    repo: z.string(),
+    fit: z.number().min(0).max(10).describe('How well it covers the part it was found for'),
+    extract: z.number().min(0).max(10).describe('10 = easy to lift out, 0 = tangled'),
+    note: z.string().describe('One sentence: what to take from it, or why not'),
+  })),
+});
+export type FitReport = z.infer<typeof FitReport>;
+
+export const Proposal = z.object({
+  stacks: z.array(z.object({
+    kind: z.enum(['fork', 'compose', 'lean']),
+    title: z.string(),
+    pitch: z.string(),
+    tech: z.array(z.string()),
+    repos: z.array(z.object({ repo: z.string(), use: z.string() })),
+    risks: z.array(z.string()),
+    newCodePercent: z.number().min(0).max(100),
+  })).min(2).max(3),
+  recommended: z.enum(['fork', 'compose', 'lean']),
+  why: z.string(),
+});
+export type Proposal = z.infer<typeof Proposal>;
+export type Stack = Proposal['stacks'][number];
+
+export const IMAGES = ['node:22-bookworm', 'python:3.13-bookworm', 'golang:1.25-bookworm'] as const;
+
+export const Blueprint = z.object({
+  architecture: z.string(),
+  image: z.enum(IMAGES).describe('Docker image that every command runs in'),
+  files: z.array(z.object({ path: z.string(), purpose: z.string() })),
+  tasks: z.array(z.object({
+    title: z.string(),
+    detail: z.string(),
+    borrow: z.array(z.string()).describe('owner/name of each repo this task borrows from'),
+    test: z.string().describe('Shell command that exits 0 only when this task works'),
+  })).min(1).max(15),
+  start: z.string().describe('Shell command that starts the app'),
+  health: z.object({ port: z.number().int().min(1).max(65535), path: z.string().startsWith('/') }).nullable()
+    .describe('HTTP check that shows the app is up, or null if it is not a server'),
+  paidServices: z.array(z.string()).describe('Any service that costs money or needs an account'),
+});
+export type Blueprint = z.infer<typeof Blueprint>;
+
+// ---- What Rogue records itself. ----
+
+export type LicenseTier = 'permissive' | 'copyleft' | 'blocked';
+export interface LicenseInfo { id: string; tier: LicenseTier; note?: string }
+
+export interface Candidate {
+  repo: string; part: string; description: string; url: string;
+  stars: number; pushedAt: string; archived: boolean; sizeKb: number;
+}
+
+export interface Vetted extends Candidate {
+  sha: string;
+  license: LicenseInfo;
+  upkeep: number;           // 0-10
+  security: number | null;  // OpenSSF Scorecard, 0-10; null when it has no entry
+  fit: number | null;       // null until the model has judged it
+  extract: number | null;
+  note: string;
+  score: number;            // 0-100
+}
+
+export interface Borrowed {
+  repo: string; sha: string; license: string; licensePath: string | null;
+  from: string; to: string; reason: string; sha256: string;
+}
+
+export interface TaskState { status: 'todo' | 'done' | 'skipped'; commit?: string }
+
+export interface State {
+  version: 1;
+  idea: string;
+  step: Step | 'done';
+  mode: Mode;
+  budgetUsd: number;
+  spentUsd: number;
+  brief?: Brief;
+  scout?: ScoutPlan;
+  candidates?: Candidate[];
+  vetted?: Vetted[];
+  proposal?: Proposal;
+  chosen?: Stack['kind'];
+  blueprint?: Blueprint;
+  tasks: TaskState[];
+  /** Commit to return to if the current task is abandoned. */
+  taskBase?: string;
+  /** Credits as they were at `taskBase`. */
+  borrowedBase?: Borrowed[];
+  borrowed: Borrowed[];
+  /** "owner/name|LICENSE" pairs the user has accepted. */
+  licenseOk: string[];
+}
