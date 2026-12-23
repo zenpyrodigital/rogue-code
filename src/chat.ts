@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { BudgetError, BUILD, RefusalError, SYSTEM, type Auth, type BuildJob, type CallContext, type Engine } from './engine.js';
 import { AuthError, HttpError, post } from './http.js';
-import { isLocal, label, type ModelRef } from './providers.js';
+import { askClaudeCode, isLocal, label, type ModelRef } from './providers.js';
 import { buildTools } from './tools.js';
 
 interface Call { id: string; type: 'function'; function: { name: string; arguments: string } }
@@ -20,8 +20,16 @@ export class ChatEngine implements Engine {
   private format: 'json_schema' | 'json_object' | 'none' = 'json_schema';
   constructor(private ref: ModelRef, private auth: Auth) {}
 
-  private async chat(messages: Message[], extra: Record<string, unknown>, ctx: CallContext, spent: { usd: number }) {
+  private async chat(messages: Message[], extra: Record<string, unknown>, ctx: CallContext, spent: { usd: number }, cwd?: string) {
     if (spent.usd >= ctx.budgetUsd) throw new BudgetError('Spend limit reached');
+    if (this.ref.provider === 'claude-code') {
+      const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
+      const r = await askClaudeCode({ prompt, model: this.ref.model, cwd, signal: ctx.signal });
+      spent.usd += r.costUsd;
+      ctx.spent(r.costUsd);
+      ctx.tokens?.(r.usage.output_tokens ?? r.text.length / 4);
+      return { role: 'assistant' as const, content: r.text, tool_calls: undefined, cut: false };
+    }
     const key = await this.auth.key();
     let r: Reply;
     try {
@@ -73,14 +81,14 @@ export class ChatEngine implements Engine {
     let usedTools = messages.some((m) => m.role === 'tool');
     for (let turn = 0; turn < MAX_TURNS; turn++) {
       shorten(messages);
-      const m = await this.chat(messages, { tools: spec }, ctx, spent);
+      const m = await this.chat(messages, { tools: spec }, ctx, spent, job.root);
       const calls = m.tool_calls ?? [];
       messages.push({ role: 'assistant', content: m.content ?? (calls.length ? null : ''), ...(calls.length ? { tool_calls: calls } : {}) });
       const said = visible(m.content ?? '');
       if (said) ctx.log('agent', said);
       if (calls.length === 0) {
         if (m.cut) { messages.push({ role: 'user', content: 'Your answer was cut off. Carry on, in smaller steps.' }); continue; }
-        if (!usedTools && !/DECLINED:/.test(said)) { usedTools = true; messages.push({ role: 'user', content: 'Nothing has changed yet. Use the tools to do the work, then say what you built.' }); continue; }
+        if (!usedTools && this.ref.provider !== 'claude-code' && !/DECLINED:/.test(said)) { usedTools = true; messages.push({ role: 'user', content: 'Nothing has changed yet. Use the tools to do the work, then say what you built.' }); continue; }
         return { session, summary: said };
       }
       usedTools = true;

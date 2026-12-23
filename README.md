@@ -40,17 +40,19 @@ These are drawn with Rogue's own interface. The projects and answers in them are
 
 `/setup` (or `rogue setup`) picks the models and their keys:
 
-- **Providers:** Anthropic, OpenAI, Google Gemini, OpenRouter, Mistral, Groq, DeepSeek, xAI, Together AI
+- **Providers:** Claude subscription (Claude Code CLI), Anthropic, OpenAI, Google Gemini, OpenRouter, Mistral, Groq, DeepSeek, xAI, Together AI
 - **Local:** Ollama, LM Studio
 - **Custom endpoint:** any address that speaks OpenAI's chat completions format
 
 Type to search the list of models, and press ← → to switch pages.
 
+**Claude subscription login:** pick **Claude subscription (Claude Code CLI)** during setup to sign in directly in the terminal with your Claude account. Rogue runs the `claude` CLI's own login command and stores no Anthropic key. Credentials stay under `~/.claude`. Requests go through the `claude` CLI. If `claude` is missing, Rogue tells you to install it and offers **API key** instead.
+
 **Single mode:** one model does everything.
 
 **Evil mode:** an uncensored model leads. It plans, hands out jobs and reviews the results, while one or more regular models do everything they can in background processes. Their progress shows in the same window. Workers always see your request word for word. If one declines a job, or part of it, Rogue says so and the lead writes that part itself; it is told never to reword a declined job to get a worker to do it. Docker, license checks and approvals are the same in both modes, and so are each provider's own rules.
 
-Rogue asks whether to save each key. Saved keys are in `~/.rogue/keys.json`, which only your account can read; the file is not encrypted. Keys in the usual environment variables, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, work too. Only Anthropic and OpenRouter report what a call costs. For other paid providers the spend shown is a high estimate, so the limit stops early rather than late. Small local models may be too weak to plan or build a whole app.
+Rogue asks whether to save each key. Saved keys are in `~/.rogue/keys.json`, which only your account can read; the file is not encrypted. Keys in the usual environment variables, such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, work too. Only Anthropic, Claude Code CLI and OpenRouter report what a call costs. For other paid providers the spend shown is a high estimate, so the limit stops early rather than late. Small local models may be too weak to plan or build a whole app.
 
 ## Using it
 

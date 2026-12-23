@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { ask as claudeAsk, type AskResult } from './claude-cli.js';
 import { get } from './http.js';
 import { writeAtomic } from './store.js';
 
@@ -12,10 +13,14 @@ export interface Provider {
   /** Where to create a key. */
   keys?: string;
   local?: boolean;
+  /** Uses the local Claude Code CLI and its subscription login instead of an API key. */
+  cli?: boolean;
+  ask?: (args: { prompt: string; model: string; cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) => Promise<AskResult>;
 }
 
 /** All but Anthropic speak OpenAI's chat completions format. */
 export const PROVIDERS: Provider[] = [
+  { id: 'claude-code', name: 'Claude subscription (Claude Code CLI)', baseUrl: 'https://claude.ai', cli: true, ask: (args) => askClaudeCode(args) },
   { id: 'anthropic', name: 'Anthropic (Claude)', baseUrl: 'https://api.anthropic.com/v1', env: 'ANTHROPIC_API_KEY', keys: 'https://platform.claude.com' },
   { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', env: 'OPENAI_API_KEY', keys: 'https://platform.openai.com/api-keys' },
   { id: 'google', name: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', env: 'GEMINI_API_KEY', keys: 'https://aistudio.google.com/apikey' },
@@ -30,12 +35,18 @@ export const PROVIDERS: Provider[] = [
 ];
 export const provider = (id: string): Provider | undefined => PROVIDERS.find((p) => p.id === id);
 
+/** How a user authenticates with Claude: subscription via Claude Code CLI, or an API key. */
+export const AuthMode = z.enum(['claude-code', 'subscription', 'api-key']);
+export type AuthMode = z.infer<typeof AuthMode>;
+
 /** One model somewhere. `provider` is an id from the list above, or "custom". */
 export const ModelRef = z.object({ provider: z.string(), baseUrl: z.url(), model: z.string().min(1) });
 export type ModelRef = z.infer<typeof ModelRef>;
 
 export const Config = z.object({
   mode: z.enum(['single', 'evil']),
+  /** Auth choice recorded during setup. */
+  auth: AuthMode.optional(),
   /** Does everything in single mode. In evil mode it plans, hands out work and reviews. */
   main: ModelRef,
   /** Evil mode only: the regular models that do the work. */
@@ -98,8 +109,11 @@ export class Settings {
   refuse(key: string): void { this.refused.add(key); }
 }
 
+export const CLAUDE_CODE_MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
+
 /** The models a key can use. Also the cheapest way to find out whether the key works. */
 export async function listModels(r: { provider: string; baseUrl: string }, key: string | null, signal?: AbortSignal): Promise<string[]> {
+  if (r.provider === 'claude-code') return [...CLAUDE_CODE_MODELS];
   const headers: Record<string, string> = r.provider === 'anthropic' ? { 'x-api-key': key ?? '', 'anthropic-version': '2023-06-01' } : key ? { authorization: `Bearer ${key}` } : {};
   // OpenRouter lists its models to anyone, so ask about the key itself first.
   if (r.provider === 'openrouter') await get(`${r.baseUrl}/key`, headers, signal);
@@ -107,6 +121,18 @@ export async function listModels(r: { provider: string; baseUrl: string }, key: 
   const all = (Array.isArray(out) ? out : out.data ?? []).filter((m): m is { id: string; created?: number } => typeof m.id === 'string');
   return [...all].sort((a, b) => (b.created ?? 0) - (a.created ?? 0)).map((m) => m.id.replace(/^models\//, ''))
     .filter((id) => !/embed|whisper|tts|audio|image|dall-e|moderation|transcri|realtime|rerank|sora|veo|imagen|guard/i.test(id));
+}
+
+export interface ProviderResult {
+  text: string;
+  costUsd: number;
+  usage: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
+}
+
+/** Call the Claude Code CLI provider and map its output to the shared result shape. */
+export async function askClaudeCode(args: { prompt: string; model: string; cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal }): Promise<ProviderResult> {
+  const r = await claudeAsk(args);
+  return { text: r.text, costUsd: r.costUsd, usage: r.usage };
 }
 
 /** Names that uncensored models usually go by. Only used to list them first. */

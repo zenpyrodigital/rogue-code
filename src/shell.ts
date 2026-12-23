@@ -68,6 +68,7 @@ export class Shell {
     let last: string | null = null;
     return {
       key: async () => {
+        if (r.provider === 'claude-code') return null;
         last = this.settings.key(r);
         if (last || isLocal(r) || r.provider === 'custom') return last;
         const p = provider(r.provider);
@@ -90,9 +91,14 @@ export class Shell {
   /** The engine from the last setup. Without one, a Claude key in the environment will do; else run setup now. */
   private async ready(): Promise<Engine> {
     if (this.engine) return this.engine;
+    const cc = provider('claude-code')!;
     const claude: ModelRef = { provider: 'anthropic', baseUrl: provider('anthropic')!.baseUrl, model: 'claude-opus-5-6' };
-    const saved = this.settings.config() ?? (this.settings.key(claude) ? { mode: 'single', main: claude, workers: [] } satisfies Config : null);
-    return saved ? (this.engine = this.use(saved)) : this.setup();
+    const saved = this.settings.config();
+    const fallback = saved ? null
+      : this.settings.key(claude) ? { mode: 'single', auth: 'api-key', main: claude, workers: [] } satisfies Config
+      : null;
+    if (saved) return (this.engine = this.use(saved.auth === 'claude-code' && saved.main.provider === 'anthropic' ? { ...saved, main: { ...saved.main, provider: cc.id, baseUrl: cc.baseUrl } } : saved));
+    return fallback ? (this.engine = this.use(fallback)) : this.setup();
   }
 
   private async setup(): Promise<Engine> {
