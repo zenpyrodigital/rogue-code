@@ -31,7 +31,7 @@ const WORDS = [
 export function Banner({ columns, color }: { columns: number; color: boolean }) {
   const face = color && columns >= 60;
   return (
-    <Box marginTop={1} gap={3} alignItems="center">
+    <Box marginY={1} gap={3} alignItems="center">
       {face ? <Pixels rows={LOGO} colors={LOGO_COLORS} /> : null}
       <Box flexDirection="column">
         {columns >= 30 ? WORDS.map((w, i) => <Box key={i} flexDirection="column" marginBottom={1}>{w.map((l, j) => <Text key={j} bold color={i === 0 ? RED : undefined}>{l}</Text>)}</Box>)

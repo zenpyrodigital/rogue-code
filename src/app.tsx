@@ -60,6 +60,11 @@ function Composer({ c, color }: { c: Controller; color: string }) {
 
   useInput((ch, key) => {
     if (key.eventType === 'release') return;
+    // Fast typing or dictation can deliver text and Enter together, as one piece.
+    if (ch.length > 1 && !key.ctrl && !key.meta) {
+      const whole = insert(now.current, pasted(ch.replace(/\r$/, '')));
+      return ch.endsWith('\r') && whole.v.trim() ? send(whole.v) : set(whole);
+    }
     const cur = now.current;
     if (key.escape) { if (cur.v) set(draft()); else if (!p) c.interrupt?.(); return; }
     if (key.tab) { if (!key.shift && chosen) set(draft(`/${chosen.name} `)); return; }
@@ -86,7 +91,7 @@ function Composer({ c, color }: { c: Controller; color: string }) {
   return (
     <>
       {p?.title ? <PromptBox p={p} at={at} dim={d.v !== ''} /> : null}
-      <Box borderStyle="round" borderColor={color} paddingX={1}>
+      <Box borderStyle="single" borderLeft={false} borderRight={false} borderColor={color} paddingX={1}>
         <Text color={color}>› </Text>
         {shown ? <Text>{shown.slice(0, d.at)}<Text inverse>{under === undefined || under === '\n' ? ' ' : under}</Text>{under === '\n' ? '\n' : ''}{shown.slice(d.at + 1)}</Text>
           : <Text><Text inverse> </Text><Text dimColor>{hint}</Text></Text>}

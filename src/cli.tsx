@@ -6,6 +6,7 @@ import { App } from './app.js';
 import { clean, Controller } from './controller.js';
 import { GitHub } from './github.js';
 import { Banner, VERSION } from './logo.js';
+import { eraseWrapped } from './resize.js';
 import { Docker } from './sandbox.js';
 import { Shell } from './shell.js';
 import { Store } from './store.js';
@@ -75,6 +76,7 @@ async function main(): Promise<number> {
     const ui = new Controller((o.mode as Mode | undefined) ?? 'approve');
     let github: Promise<GitHub> | undefined;
     const shell = new Shell(ui, { budgetUsd: budget ?? 10, model: o.model, dir: o.dir, source: () => (github ??= GitHub.connect()) });
+    eraseWrapped(process.stdout);
     const app = render(<App c={ui} onQuit={() => void shell.quit()} {...look()} />, { exitOnCtrlC: false });
     const left = new Promise<void>((r) => { shell.onQuit = r; });
     void shell.run(first);

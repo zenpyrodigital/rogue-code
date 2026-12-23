@@ -6,6 +6,7 @@ import { App } from '../src/app.js';
 import { Controller } from '../src/controller.js';
 import { LOGO } from '../src/logo-data.js';
 import { Banner, FRAMES, VERSION } from '../src/logo.js';
+import { wrappedRows } from '../src/resize.js';
 import { newState } from '../src/store.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 40));
@@ -42,4 +43,10 @@ test('the devil laughs while Rogue works, and steps aside for a question', async
   assert.match(t.lastFrame()!, /Judging the fit/); assert.ok(t.frames.some((f) => /ha ha/.test(f)));
   void c.ask('Name?'); await tick(); assert.doesNotMatch(t.lastFrame()!, /Judging/);
   t.unmount();
+});
+test('rows added by wrapping are counted, ignoring colours', () => {
+  assert.equal(wrappedRows('\x1b[31m' + '─'.repeat(100) + '\x1b[39m\nshort\n' + 'x'.repeat(100), 99), 2);
+  assert.equal(wrappedRows('─'.repeat(100), 100), 0);
+  assert.equal(wrappedRows('─'.repeat(100), 30), 3);
+  assert.equal(wrappedRows('日本', 3), 1);
 });

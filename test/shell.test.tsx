@@ -67,6 +67,7 @@ test('commands: suggestions, the list, unknown ones, and leaving midway', async 
   await type('/add nope'); await sees(/Give a GitHub project/);
   await type('/update'); await sees(/Updated 1 of 1/);
   await type('/remove big/shortener'); await sees(/off your list/); assert.equal(new Library(home).all().length, 0);
+  t.stdin.write('/budget 4\r'); await sees(/now \$4\.00/);
   await type('/wat'); await sees(/no \/wat here/);
   await type('/budget 3'); await sees(/now \$3\.00/);
   await type('/demo'); await sees(/Who will use it/); await type('/stop'); await sees(/Saved\./);
