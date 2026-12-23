@@ -346,9 +346,12 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     }
     await this.call('Writing the README', (ctx) => this.d.engine.build({ root: this.d.store.root, tools: this.tools(), gate: this.gate,
       prompt: `Write README.md for this app: what it does, how to install, start and test it, and its environment variables. Check the real files first. Point to BORROWED.md for credits. Start command: ${bp.start}. Change nothing else.` }, ctx));
-    const { kept, npm } = await writeCredits(this.d.store.root, this.state, this.d.src);
+    const { kept, packages } = await writeCredits(this.d.store.root, this.state, this.d.src);
     await this.git.commit('Add README and credits');
-    if (npm?.length) this.d.ui.log('warn', `${npm.length} installed packages have licenses to look at. They are listed in BORROWED.md.`);
+    const flagged = packages.reduce((n, p) => n + p.flagged.length, 0);
+    if (flagged) this.d.ui.log('warn', `${flagged} installed package${flagged === 1 ? ' has a license' : 's have licenses'} to look at. See BORROWED.md.`);
+    const unchecked = packages.filter((p) => p.missing.length).map((p) => p.ecosystem);
+    if (unchecked.length) this.d.ui.log('warn', `Could not check ${unchecked.join(' and ')} packages: none are installed in the app folder.`);
     const skipped = this.state.tasks.filter((t) => t.status === 'skipped').length;
     this.d.ui.log(failed.length || started === false || skipped ? 'warn' : 'ok', [
       `${this.state.brief!.name} is in ${this.d.store.root}`,

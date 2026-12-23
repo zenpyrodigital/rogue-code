@@ -30,13 +30,15 @@ export function classifyLicense(raw: string): LicenseInfo {
   if (/GNU (LESSER|LIBRARY) GENERAL PUBLIC LICENSE/i.test(head)) return gnu(text, 'LGPL');
   if (/GNU GENERAL PUBLIC LICENSE/i.test(head)) return gnu(text, /version 2/i.test(head) ? 'GPL-2.0' : 'GPL-3.0');
 
+  // "for any purpose, commercial or non-commercial" (Unlicense, SQLite) is a grant, not a limit.
+  const limits = text.replace(/\bcommercial (or|and) non-?commercial\b/gi, '');
   for (const [re, id] of RESTRICTED) {
-    if (re.test(text)) return { id, tier: 'blocked', note: `${id} terms restrict how it can be used` };
+    if (re.test(limits)) return { id, tier: 'blocked', note: `${id} terms restrict how it can be used` };
   }
   if (/Mozilla Public License,? (Version|v\.?) ?2\.0/i.test(head)) return { id: 'MPL-2.0', tier: 'copyleft', note: 'Changed files must stay MPL' };
   if (/Eclipse Public License/i.test(head)) return { id: 'EPL', tier: 'copyleft', note: 'Changed files must stay EPL' };
 
-  if (/^\W*Apache License\W+Version 2\.0/i.test(text) && /END OF TERMS AND CONDITIONS/i.test(text)) {
+  if (/^\W*Apache License\W+Version 2\.0/i.test(text) && /END OF TERMS AND CONDITIONS|accepting any such warranty or additional liability/i.test(text)) {
     return plain(text, 'Apache-2.0', 12_500);
   }
   if (MIT_BODY.test(text)) return plain(text, 'MIT', 2_000);
@@ -45,6 +47,7 @@ export function classifyLicense(raw: string): LicenseInfo {
     return plain(text, /neither the name/i.test(text) ? 'BSD-3-Clause' : 'BSD-2-Clause', 2_600);
   }
   if (/this is free and unencumbered software released into the public domain/i.test(text)) return plain(text, 'Unlicense', 2_000);
+  if (/anyone is free to copy, modify, publish, use, compile, sell, or distribute the original SQLite code/i.test(text)) return plain(text, 'SQLite public domain', 3_000);
   if (/CC0 1\.0 Universal/i.test(head)) return plain(text, 'CC0-1.0', 9_000);
   return { id: 'unrecognised', tier: 'blocked', note: 'License text not recognised' };
 }
@@ -93,12 +96,12 @@ export function combine(list: LicenseInfo[]): LicenseInfo {
   return strictest.tier === 'permissive' ? { id: [...new Set(list.map((l) => l.id))].join(' / '), tier: 'permissive' } : strictest;
 }
 
-const PERMISSIVE_IDS = /^(MIT|MIT-0|ISC|0BSD|BSD-[23]-Clause|Apache-2\.0|Unlicense|CC0-1\.0|Zlib|BlueOak-1\.0\.0|Python-2\.0|CC-BY-[34]\.0)$/i;
+const PERMISSIVE_IDS = /^(MIT|MIT-0|ISC|0BSD|BSD-[23]-Clause|Apache-2\.0|Unlicense|CC0-1\.0|Zlib|BlueOak-1\.0\.0|Python-2\.0|PSF-2\.0|HPND|MIT-CMU|BSL-1\.0|CC-BY-[34]\.0)$/i;
 
 /** Tier of an SPDX expression, as found in file headers and package manifests. */
 export function spdxTier(expr: string): LicenseTierOrUnknown {
   const alts = expr.replace(/[()]/g, ' ').split(/\s+OR\s+/i).map((alt) => {
-    const ids = alt.trim().split(/\s+AND\s+/i).map((s) => s.trim());
+    const ids = alt.trim().split(/\s+AND\s+/i).map((s) => s.trim().replace(/\s+WITH\s+\S+$/i, ''));
     if (ids.every((id) => PERMISSIVE_IDS.test(id))) return 'permissive' as const;
     if (ids.every((id) => PERMISSIVE_IDS.test(id) || /^(A|L)?GPL-|^MPL-|^EPL-/i.test(id))) return 'copyleft' as const;
     return 'unknown' as const;

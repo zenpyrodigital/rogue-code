@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { confine, type FileChange, type Gate, type LogKind } from './gate.js';
+import { VERSION } from './logo.js';
 import { writeAtomic } from './store.js';
 
 export class BudgetError extends Error {}
@@ -40,7 +41,7 @@ const BUILD = `${SYSTEM}
 
 You are building one task inside the app folder.
 - To reuse code, look with list_source and read_source, then copy with borrow. Do not retype borrowed code through Write: it would lose its credit.
-- Commands run only through run_command, in a throwaway Docker container with the app at /app. Only files under /app survive between commands, so keep Python packages in /app/.venv and caches in /app/.cache.
+- Commands run only through run_command, in a throwaway Docker container with the app at /app. Only files under /app survive between commands, so install Python packages in /app/.venv and keep caches in /app/.cache. Go modules are already kept there.
 - Never write secrets. Read them from environment variables and list the names in .env.example.
 - Call need_decision before adding anything that costs money, needs an account or changes the agreed plan.
 - Rogue runs the task's test itself afterwards. Do not weaken a test to make it pass.
@@ -99,7 +100,7 @@ export class ClaudeEngine implements Engine {
       env: {
         PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: process.env.LANG,
         ANTHROPIC_API_KEY: this.key, ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
-        CLAUDE_CONFIG_DIR: home, CLAUDE_AGENT_SDK_CLIENT_APP: 'rogue-code/0.1.0',
+        CLAUDE_CONFIG_DIR: home, CLAUDE_AGENT_SDK_CLIENT_APP: `rogue-code/${VERSION}`,
       },
     };
   }

@@ -29,8 +29,9 @@ Each step saves its result in `.rogue/`, so `rogue resume` carries on after you 
 - **Licenses** are read from the license text closest to each file, plus the file's SPDX header. Permissive passes, copyleft asks, anything else is reference only. This is a filter, not legal advice.
 - **Files**: edits stay inside the app folder. Git data and Rogue's records are off limits.
 - **Commands** run in a throwaway Docker container that sees only the app folder. It does have internet access, which package installs need.
+- **Installed packages** (npm, Python, Go) are checked at the end. `BORROWED.md` lists each one whose license is not plainly permissive or could not be read.
 - **Credits**: `BORROWED.md` and `NOTICE` are written from Rogue's own log, not by the model.
 
 ## Code
 
-`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `borrow.ts`, `license.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx` and `controller.ts` are the terminal UI.
+`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `borrow.ts`, `license.ts`, `packages.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx` and `controller.ts` are the terminal UI.

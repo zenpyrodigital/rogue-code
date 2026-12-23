@@ -1,24 +1,45 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { renderToString } from 'ink';
 import { render } from 'ink-testing-library';
 import { App } from '../src/app.js';
 import { Controller } from '../src/controller.js';
+import { LOGO } from '../src/logo-data.js';
+import { Banner, FRAMES, VERSION } from '../src/logo.js';
 import { newState } from '../src/store.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 40));
+/** Wait for the screen to show something, so a busy machine cannot fail the test. */
+const until = async (ok: () => boolean) => { for (let i = 0; i < 200; i++) { if (ok()) return void await tick(); await tick(); } assert.fail('never appeared'); };
 test('menus, typing and switching modes', async () => {
   const c = new Controller('plan'); c.update(newState('x', 'plan', 10));
   const t = render(<App c={c} onQuit={() => {}} />);
-  await tick();
+  const sees = (re: RegExp) => until(() => re.test((t.lastFrame() ?? '').replace(/\x1b\[[0-9;]*m/g, '')));
+  await sees(/PLAN/);
   const picked = c.choose('Which?', [{ value: 'a', label: 'First' }, { value: 'b', label: 'Second' }]);
-  await tick(); t.stdin.write('\x1b[B'); await tick(); t.stdin.write('\r');
+  await sees(/❯ 1\. First/); t.stdin.write('\x1b[B'); await sees(/❯ 2\. Second/); t.stdin.write('\r');
   assert.equal(await picked, 'b');
-  const typed = c.ask('Name?'); await tick(); t.stdin.write('helo'); await tick(); t.stdin.write('\x1b[D'); await tick(); t.stdin.write('l'); await tick(); t.stdin.write('\r');
+  const typed = c.ask('Name?'); await sees(/Name\?/); t.stdin.write('helo'); await sees(/› helo/); t.stdin.write('\x1b[D'); await tick(); t.stdin.write('l'); await sees(/› hello/); t.stdin.write('\r');
   assert.equal(await typed, 'hello');
   let left = false; void c.leftPlanMode().then(() => { left = true; });
   await tick(); assert.equal(left, false);
-  t.stdin.write('\x1b[Z'); await tick();
+  t.stdin.write('\x1b[Z'); await sees(/APPROVE/);
   assert.equal(c.mode(), 'approve'); assert.equal(left, true);
   assert.match(t.lastFrame()!, /APPROVE/);
+  t.unmount();
+});
+test('logo: art is even, frames keep their size, and small terminals get less', () => {
+  assert.ok(LOGO.length % 2 === 0 && LOGO.every((r) => r.length === LOGO[0]!.length));
+  for (const f of FRAMES) { assert.equal(f.rows.length, 12); assert.ok(f.rows.every((r) => r.length === 14), f.rows.join('\n')); }
+  const at = (columns: number, color = true) => renderToString(<Banner columns={columns} color={color} />, { columns });
+  assert.ok(at(100).includes(`v${VERSION}`) && at(100).split('\n').length > at(100, false).split('\n').length);
+  for (const w of [100, 60, 59, 30, 20]) assert.ok(at(w).includes(VERSION), String(w));
+  assert.match(at(20), /Rogue Code/);
+});
+test('the devil laughs while Rogue works, and steps aside for a question', async () => {
+  const c = new Controller('auto'); const t = render(<App c={c} onQuit={() => {}} />);
+  c.busy('Judging the fit'); await until(() => t.frames.some((f) => /ha ha/.test(f)));
+  assert.match(t.lastFrame()!, /Judging the fit/); assert.ok(t.frames.some((f) => /ha ha/.test(f)));
+  void c.ask('Name?'); await tick(); assert.doesNotMatch(t.lastFrame()!, /Judging/);
   t.unmount();
 });

@@ -30,3 +30,10 @@ test('strictest of several applies, and SPDX expressions parse', () => {
   assert.equal(headerLicense('/* SPDX-License-Identifier: GPL-2.0-only */')?.tier, 'copyleft');
   assert.equal(headerLicense('const a = 1'), null);
 });
+test('wording that grants commercial use is not mistaken for a ban', () => {
+  const unlicense = 'This is free and unencumbered software released into the public domain. Anyone is free to copy, modify, publish, use, compile, sell, or distribute this software, either in source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means.';
+  assert.deepEqual(classifyLicense(unlicense), { id: 'Unlicense', tier: 'permissive' });
+  assert.equal(classifyLicense(`${unlicense} Non-commercial use only.`).tier, 'blocked');
+  assert.equal(classifyLicense('Apache License\nVersion 2.0, January 2004\n... of your accepting any such warranty or additional liability.').tier, 'permissive');
+  assert.equal(classifyLicense('Apache License\nVersion 2.0, January 2004').tier, 'blocked');
+});

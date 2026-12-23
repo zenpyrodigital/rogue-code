@@ -2,12 +2,13 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { render } from 'ink';
+import { render, renderToString } from 'ink';
 import { App } from './app.js';
 import { clean, Controller } from './controller.js';
 import { DemoEngine } from './demo.js';
 import { ClaudeEngine } from './engine.js';
 import { GitHub } from './github.js';
+import { Banner, VERSION } from './logo.js';
 import { Docker } from './sandbox.js';
 import { newState, slug, Store } from './store.js';
 import { MODES, type Mode, type State } from './types.js';
@@ -37,8 +38,12 @@ async function main(): Promise<number> {
     allowPositionals: true,
     options: { mode: { type: 'string' }, dir: { type: 'string' }, budget: { type: 'string' }, model: { type: 'string' }, help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' } },
   });
-  if (o.version) { console.log('0.1.0'); return 0; }
-  if (o.help || args.length === 0) { console.log(HELP); return 0; }
+  if (o.version) { console.log(VERSION); return 0; }
+  if (o.help || args.length === 0) {
+    if (process.stdout.isTTY) console.log(renderToString(<Banner {...look()} />, { columns: look().columns }) + '\n');
+    console.log(HELP);
+    return 0;
+  }
   if (o.mode && !MODES.includes(o.mode as Mode)) throw new Error(`--mode must be one of ${MODES.join(', ')}`);
   const budget = o.budget === undefined ? undefined : Number(o.budget);
   if (budget !== undefined && !(budget > 0)) throw new Error('--budget must be a number above 0');
@@ -75,6 +80,8 @@ async function main(): Promise<number> {
   }
 }
 
+const look = () => ({ columns: process.stdout.columns || 80, color: process.stdout.hasColors?.(256) ?? false });
+
 function requireTerminal(): void {
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Rogue asks questions as it works, so run it in a terminal');
 }
@@ -90,7 +97,7 @@ async function session(store: Store, state: State, demo: boolean, model?: string
   const stop = new AbortController();
   let quit = (): void => {};
   const quitting = new Promise<void>((r) => { quit = r; });
-  const app = render(<App c={ui} onQuit={() => { stop.abort(); quit(); }} />, { exitOnCtrlC: false });
+  const app = render(<App c={ui} onQuit={() => { stop.abort(); quit(); }} {...look()} />, { exitOnCtrlC: false });
   ui.log('info', `${demo ? 'Demo (scripted, real GitHub data)' : 'Rogue Code'}: ${state.idea.replace(/^demo: /, '')}`);
   const flow = new Workflow({
     ui, src: await GitHub.connect(), store: real, signal: stop.signal,

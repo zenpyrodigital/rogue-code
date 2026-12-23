@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import { GO_CACHE } from './packages.js';
 
 export interface RunResult { code: number; output: string }
 export interface Sandbox {
@@ -20,6 +21,8 @@ export function dockerArgs(root: string, image: string, name: string, command: s
     '--memory', '2g', '--cpus', '2', '--pids-limit', '512',
     '--user', `${process.getuid?.() ?? 1000}:${process.getgid?.() ?? 1000}`,
     '--env', 'HOME=/tmp', '--env', 'CI=1',
+    // Keep Go modules between commands, and where the license check can read them.
+    '--env', `GOMODCACHE=/app/${GO_CACHE}`, '--env', 'GOCACHE=/app/.cache/go-build', '--env', 'GOFLAGS=-modcacherw',
     '--mount', `type=bind,source=${root},target=/app`,
     // Hide git and Rogue's records: a planted git hook would otherwise run on the host at the next commit.
     '--tmpfs', '/app/.git', '--tmpfs', '/app/.rogue',

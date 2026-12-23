@@ -1,5 +1,6 @@
 import { Box, Static, Text, useApp, useInput } from 'ink';
 import { useEffect, useReducer, useState } from 'react';
+import { Banner, Laughing } from './logo.js';
 import type { Controller, LogLine, Prompt } from './controller.js';
 import type { LogKind } from './gate.js';
 import { STEPS, type Mode, type State } from './types.js';
@@ -76,15 +77,9 @@ function Rail({ s }: { s: State }) {
     </Text>))}</Text>;
 }
 
-const FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
-function Busy({ label }: { label: string }) {
-  const [t, setT] = useState(0);
-  useEffect(() => { const id = setInterval(() => setT((x) => x + 1), 100); return () => clearInterval(id); }, []);
-  useEffect(() => setT(0), [label]);
-  return <Text><Text color="green">{FRAMES[t % FRAMES.length]}</Text> {label} <Text dimColor>{Math.floor(t / 10)}s</Text></Text>;
-}
+const BANNER: LogLine = { id: -1, kind: 'doc', text: '' };
 
-export function App({ c, onQuit }: { c: Controller; onQuit(): void }) {
+export function App({ c, onQuit, columns = 80, color = true }: { c: Controller; onQuit(): void; columns?: number; color?: boolean }) {
   const [, redraw] = useReducer((x: number) => x + 1, 0);
   useEffect(() => c.subscribe(redraw), [c]);
   const { suspendTerminal } = useApp();
@@ -97,9 +92,9 @@ export function App({ c, onQuit }: { c: Controller; onQuit(): void }) {
   const p = c.prompts[0];
   return (
     <>
-      <Static items={c.lines}>{(l) => <Line key={l.id} l={l} />}</Static>
+      <Static items={[BANNER, ...c.lines]}>{(l) => (l === BANNER ? <Banner key={l.id} columns={columns} color={color} /> : <Line key={l.id} l={l} />)}</Static>
       <Box flexDirection="column" marginTop={1}>
-        {p ? <PromptBox key={p.id} p={p} color={MODE_COLOR[mode]} /> : c.working ? <Busy label={c.working} /> : null}
+        {p ? <PromptBox key={p.id} p={p} color={MODE_COLOR[mode]} /> : c.working ? <Laughing key={c.working} label={c.working} color={color} /> : null}
         {c.state ? <Rail s={c.state} /> : null}
         <Text><Text color={MODE_COLOR[mode]} bold>{mode.toUpperCase()}</Text><Text dimColor> {MODE_HINT[mode]} | Shift+Tab to switch{c.state ? ` | $${c.state.spentUsd.toFixed(2)} of $${c.state.budgetUsd.toFixed(2)}` : ''} | Ctrl+C to quit</Text></Text>
       </Box>

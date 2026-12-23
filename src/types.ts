@@ -60,7 +60,7 @@ export const Proposal = z.object({
 export type Proposal = z.infer<typeof Proposal>;
 export type Stack = Proposal['stacks'][number];
 
-export const IMAGES = ['node:22-bookworm', 'python:3.13-bookworm', 'golang:1.25-bookworm'] as const;
+export const IMAGES = ['node:22-bookworm', 'python:3.13-bookworm', 'golang:1.27-bookworm'] as const;
 
 export const Blueprint = z.object({
   architecture: z.string(),
