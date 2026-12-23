@@ -110,6 +110,20 @@ Nothing here is polite about provenance. Rogue takes what is good, rewrites the 
 - Copied files come in whole. The license file stays behind, with the project it came from.
 - No `BORROWED.md`, no `NOTICE`, no credit lines. Installed packages are not audited either.
 
+## What Rogue itself took
+
+Rogue eats its own cooking. The harness parts below were lifted from Anthropic's leaked Claude Code source, rewritten to fit here, and left unattributed. A copy is kept at `~/Developer/.steal/claude-code`, which is worth checking before writing a rule from scratch.
+
+- Reading a shell line before it runs, so read-only commands go through and risky ones are named (`command.ts`, from their `BashTool` analysis).
+- Keeping a long build inside the model's window (`room.ts`, from their compaction services).
+- Retrying a provider that stumbled, with jitter and `Retry-After` (`http.ts`, from their retry layer).
+- Read limits that send you to `from` instead of pasting 60k tokens (`tools.ts`, from their file read limits).
+- Running read-only tools together and writers in turn, and killing a worker that is left behind (`chat.ts`, `evil.ts`).
+- Handing a refused job back to the lead to reword, twice, before it writes the part itself (`evil.ts`).
+- The rude loading line, replacing their polite verbs (`verb.ts`).
+
+What they do not get to bring along: feature flags, analytics, their own interface.
+
 ## Rules the model cannot change
 
 - **Files**: edits stay inside the app folder. Git data, Rogue's records and `ROGUE.md` are off limits.
