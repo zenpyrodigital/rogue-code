@@ -9,6 +9,7 @@ import { Controller } from '../src/controller.js';
 import { DemoEngine } from '../src/demo.js';
 import type { Engine } from '../src/engine.js';
 import { Library, repoName } from '../src/library.js';
+import { Settings } from '../src/providers.js';
 import { Store } from '../src/store.js';
 import { Shell } from '../src/shell.js';
 import { FakeSource, GPL, MIT, tmp } from './helpers.js';
@@ -73,6 +74,32 @@ test('commands: suggestions, the list, unknown ones, and leaving midway', async 
   await type('/budget 3'); await sees(/now \$3\.00/);
   await type('/demo'); await sees(/Who will use it/); await type('/stop'); await sees(/Saved\./);
   await sees(/What do you want to build/); t.unmount();
+});
+test('/model offers what was used before and switches to it', async () => {
+  const { c, sees, type, t, home, shell } = open(new DemoEngine());
+  const s = new Settings(home, {});
+  s.save({ mode: 'single', auth: 'api-key', main: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5' }, workers: [] });
+  s.remember({ provider: 'custom', baseUrl: 'http://127.0.0.1:9/v1', model: 'dolphin-8b' });
+  s.remember({ provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'z-ai/glm' });
+  void shell.run();
+  await sees(/What do you want/);
+  await type('/model ');
+  await sees(/Which model/);
+  // Newest first, which is why the last one added leads.
+  assert.deepEqual(c.prompts[0]!.choices.map((x) => x.value), ['openrouter|https://openrouter.ai/api/v1|z-ai/glm', 'custom|http://127.0.0.1:9/v1|dolphin-8b']);
+  c.prompts[0]!.done({ value: 'custom|http://127.0.0.1:9/v1|dolphin-8b' });
+  await sees(/dolphin-8b/);
+  assert.equal(new Settings(home).config()!.main.model, 'dolphin-8b');
+  t.unmount();
+});
+test('/model says when nothing is remembered', async () => {
+  const { sees, type, t, home, shell } = open(new DemoEngine());
+  new Settings(home, {}).save({ mode: 'single', auth: 'api-key', main: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5' }, workers: [] });
+  void shell.run();
+  await sees(/What do you want/);
+  await type('/model ');
+  await sees(/Nothing is remembered yet/);
+  t.unmount();
 });
 test('a pasted key is masked and never logged', async () => {
   const { c, t, sees } = open(new DemoEngine());

@@ -161,7 +161,8 @@ function fakeClaude(dir: string, script: string): NodeJS.ProcessEnv {
   const file = join(dir, 'claude');
   writeFileSync(file, `#!/usr/bin/env bash\nset -euo pipefail\n${script}\n`);
   chmodSync(file, 0o755);
-  return { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` };
+  // No credentials file of this machine's own: `auth status` and the file check both say "not signed in".
+  return { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}`, CLAUDE_CONFIG_DIR: join(dir, 'no-creds') };
 }
 
 test('claude-code provider: askClaudeCode and provider.ask map CLI output and usage', async () => {
@@ -205,12 +206,65 @@ printf '{"result":"Built via CLI.","total_cost_usd":0.02,"usage":{"input_tokens"
   }
 });
 
+test('setup: an existing Claude sign-in is used without a new login', async () => {
+  const home = tmp();
+  const dir = tmp();
+  const logFile = join(dir, 'calls.log');
+  const env = fakeClaude(dir, `
+echo "$*" >> "${logFile}"
+if [ "\${1:-}" = "-p" ]; then printf '{"result":"ready","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":1}}'; exit 0; fi
+exit 0
+`);
+  const settings = new Settings(home, {});
+  const c = new Controller('auto');
+  const done = new Setup(c, settings, env).run();
+  const pick = async (title: RegExp, match: string) => {
+    for (let i = 0; i < 100 && !c.prompts[0]; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.match(c.prompts[0]!.title ?? '', title);
+    const hit = c.prompts[0]!.choices.find((x) => x.label.includes(match))!;
+    c.prompts[0]!.done({ value: hit.value });
+  };
+  await pick(/How should Rogue think/, 'Single');
+  await pick(/Where is your model/, 'Claude subscription');
+  // `claude auth status` exits 0, so the sign-in is offered instead of another browser login.
+  await pick(/sign-in that is already here/, 'Yes, use it');
+  for (let i = 0; i < 100 && !c.prompts[0]; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.match(c.prompts[0]!.title ?? '', /Which model/);
+  c.prompts[0]!.done({ value: 'claude-sonnet-5-6' });
+  // Effort is asked for, and remembered with the model.
+  await pick(/How hard should it think/, 'High');
+  const cfg = await done;
+  assert.equal(cfg.auth, 'claude-code');
+  assert.equal(cfg.main.model, 'claude-sonnet-5-6');
+  assert.equal(cfg.main.effort, 'high');
+  // A real call was made with the chosen model, and no login was forced.
+  const log = readFileSync(logFile, 'utf8');
+  assert.ok(!log.includes('setup-token'));
+  assert.match(log, /-p --output-format json --model claude-sonnet-5-6/);
+  assert.match(log, /--max-thinking-tokens 24000/);
+  assert.ok(c.lines.some((l) => /already signed in/.test(l.text)));
+});
+
+test('providers used before come back, newest first, in a private file', () => {
+  const home = tmp(); const s = new Settings(home, {});
+  const a = { provider: 'custom', baseUrl: 'http://a/v1', model: 'm1' };
+  const b = { provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'z' };
+  s.remember(a); s.remember(b);
+  assert.deepEqual(s.places().map((p) => p.model), ['z', 'm1']);
+  s.remember(a);
+  assert.deepEqual(s.places().map((p) => p.model), ['m1', 'z'], 'using it again moves it up, without a duplicate');
+  assert.equal(statSync(join(home, 'places.json')).mode & 0o777, 0o600);
+  assert.deepEqual(new Settings(home, {}).places().length, 2, 'and survives a restart');
+});
+
 test('setup: choosing Claude subscription runs CLI login and stores no API key', async () => {
   const home = tmp();
   const dir = tmp();
   const logFile = join(dir, 'login.log');
   const env = fakeClaude(dir, `
+if [ "\${1:-} \${2:-}" = "auth status" ]; then echo "not logged in"; exit 1; fi
 echo "$*" >> "${logFile}"
+if [ "\${1:-}" = "-p" ]; then printf '{"result":"ready","total_cost_usd":0.01,"usage":{"input_tokens":3,"output_tokens":1}}'; exit 0; fi
 exit 0
 `);
   const settings = new Settings(home, {});
@@ -226,17 +280,18 @@ exit 0
   };
   await pick(/How should Rogue think/, 'Single');
   await pick(/Where is your model/, 'Claude subscription');
-  await pick(/sign in to Claude/, 'Claude subscription (Claude Code CLI)');
+  await pick(/[Ss]ign in to Claude/, 'Claude subscription (Claude Code CLI)');
   for (let i = 0; i < 100 && !c.prompts[0]; i++) await new Promise((r) => setTimeout(r, 10));
   assert.match(c.prompts[0]!.title ?? '', /Which model/);
-  c.prompts[0]!.done({ value: 'claude-sonnet-5-6' });
+  c.prompts[0]!.done({ value: 'claude-haiku-5-5' });
+  await pick(/How hard should it think/, 'Low');
   const cfg = await done;
   assert.equal(suspended, 1);
   assert.equal(cfg.auth, 'claude-code');
   assert.equal(settings.config()!.auth, 'claude-code');
   assert.equal(cfg.main.provider, 'claude-code');
-  assert.equal(cfg.main.model, 'claude-sonnet-5-6');
-  assert.equal(readFileSync(logFile, 'utf8').trim(), 'setup-token');
+  assert.equal(cfg.main.model, 'claude-haiku-5-5');
+  assert.match(readFileSync(logFile, 'utf8'), /setup-token/);
   assert.equal(existsSync(settings.keysFile), false);
 });
 
@@ -255,17 +310,13 @@ test('setup: missing claude binary shows a clear error and offers API key instea
   p.done({ value: 'single' });
   p = await nextPrompt();
   p.done({ value: 'claude-code' });
-  // Asks subscription vs API key.
+  // No CLI: it says so, then offers a key or another go rather than looping.
   p = await nextPrompt();
-  assert.match(p.title ?? '', /sign in to Claude/);
-  assert.deepEqual(p.choices.map((x) => x.value), ['claude-code', 'api-key']);
-  p.done({ value: 'claude-code' });
-  // Re-prompts the same choice after logging the install message.
-  p = await nextPrompt();
-  assert.match(p.title ?? '', /sign in to Claude/);
+  assert.match(p.title ?? '', /Sign in to Claude again/);
+  assert.deepEqual(p.choices.map((x) => x.value), ['key', 'retry']);
   assert.ok(c.lines.some((l) => l.kind === 'error' && /Install the Claude Code CLI/.test(l.text)));
-  // Choosing API key goes directly to the Anthropic API key prompt.
-  p.done({ value: 'api-key' });
+  // Choosing a key goes straight to the Anthropic API key prompt.
+  p.done({ value: 'key' });
   p = await nextPrompt();
   assert.equal(p.secret, true);
   assert.match(p.title ?? '', /API key for Anthropic/);
@@ -288,16 +339,11 @@ test('setup: choosing Anthropic then API key keeps the existing key flow', async
   p.done({ value: 'single' });
   p = await nextPrompt();
   p.done({ value: 'anthropic' });
-  // Offers subscription vs API key.
+  // No CLI here either: it says so, and offers a key rather than looping.
   p = await nextPrompt();
-  assert.match(p.title ?? '', /sign in to Claude/);
-  assert.deepEqual(p.choices.map((x) => x.value), ['claude-code', 'api-key']);
-  p.done({ value: 'claude-code' });
-  // When claude is missing, setup logs the install message and re-prompts subscription vs API key.
-  p = await nextPrompt();
-  assert.match(p.title ?? '', /sign in to Claude/);
+  assert.match(p.title ?? '', /Sign in to Claude again/);
   assert.ok(c.lines.some((l) => l.kind === 'error' && /Install the Claude Code CLI/.test(l.text)));
-  p.done({ value: 'api-key' });
+  p.done({ value: 'key' });
   // Proceeds to the secret API key prompt.
   p = await nextPrompt();
   assert.equal(p.secret, true);

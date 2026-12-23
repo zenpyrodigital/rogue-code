@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { confine, type Checker, type FileChange, type LogKind } from './gate.js';
 import { AuthError } from './http.js';
 import { VERSION } from './logo.js';
+import { EFFORT_TOKENS, type Effort } from './providers.js';
 import { writeAtomic } from './store.js';
 
 export class BudgetError extends Error {}
@@ -121,7 +122,7 @@ export interface Auth { key(): Promise<string | null>; reject(): void }
 
 export class ClaudeEngine implements Engine {
   private totals = new Map<string, number>();
-  constructor(private auth: Auth, private model = 'claude-opus-5-6') {}
+  constructor(private auth: Auth, private model = 'claude-opus-5-6', private effort?: Effort) {}
 
   private async options(ctx: CallContext): Promise<Options> {
     const key = await this.auth.key();
@@ -132,6 +133,7 @@ export class ClaudeEngine implements Engine {
     ctx.signal.addEventListener('abort', () => abort.abort(), { once: true });
     return {
       model: this.model, maxBudgetUsd: ctx.budgetUsd, abortController: abort,
+      ...(this.effort ? { thinking: { type: 'enabled' as const, budgetTokens: EFFORT_TOKENS[this.effort] } } : {}),
       // Isolated from the user's own Claude Code: no shared settings, hooks, servers or sign-in.
       settingSources: [], strictMcpConfig: true,
       env: {

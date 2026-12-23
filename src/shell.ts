@@ -12,7 +12,7 @@ import { Stopped } from './gate.js';
 import type { Source } from './github.js';
 import { AuthError } from './http.js';
 import { Library, repoName } from './library.js';
-import { isLocal, provider, Settings, type Config, type ModelRef } from './providers.js';
+import { isLocal, keyId, label, provider, Settings, takesEffort, type Config, type ModelRef } from './providers.js';
 import { describe, Setup } from './setup.js';
 import { Docker, type Sandbox } from './sandbox.js';
 import { isEmpty, newState, slug, Store, writeAtomic } from './store.js';
@@ -81,7 +81,7 @@ export class Shell {
   };
 
   private use(c: Config): Engine {
-    const one = (r: ModelRef): Engine => (r.provider === 'anthropic' ? new ClaudeEngine(this.auth(r), r.model) : new ChatEngine(r, this.auth(r)));
+    const one = (r: ModelRef): Engine => (r.provider === 'anthropic' ? new ClaudeEngine(this.auth(r), r.model, r.effort) : new ChatEngine(r, this.auth(r)));
     const main = this.o.model ? { ...c.main, model: this.o.model } : c.main;
     this.config = { ...c, main };
     this.ui.brain = c.mode === 'evil' ? `evil: ${main.model} > ${c.workers.map((w) => w.model).join(', ')}` : main.model;
@@ -107,6 +107,41 @@ export class Shell {
     finally { this.ui.escape = undefined; this.ui.busy(null); }
   }
 
+  /** /model: switch to a provider and model used before, without running the whole wizard again. */
+  private async pickModel(): Promise<void> {
+    const { ui } = this;
+    const now = this.config ?? this.settings.config();
+    if (!now) return void ui.log('info', 'No model is set up yet. /setup picks one.');
+    this.config = now;
+    const places = this.settings.places();
+    if (places.length === 0) return void ui.log('info', 'Nothing is remembered yet. /setup adds a provider or endpoint, and it comes back here afterwards.');
+    const inUse = new Set([now.main, ...now.workers].map((r) => `${keyId(r)}|${r.model}`));
+    const r = await ui.search('Which model?', places.map((p) => ({ value: `${p.provider}|${p.baseUrl}|${p.model}`, label: `${label(p)}${inUse.has(`${keyId(p)}|${p.model}`) ? '  · in use' : ''}` })));
+    if (!('value' in r)) return void ui.log('warn', `"${r.text}" is not one of them. /setup can add a new provider.`);
+    const [p, baseUrl, model] = r.value.split('|') as [string, string, string];
+    let ref: ModelRef = { provider: p, baseUrl, model };
+    // The provider is known here, so the effort level can be asked for where it means something.
+    if (takesEffort(ref)) {
+      const level = await ui.choose('How hard should it think?', [
+        { value: 'keep', label: 'Leave it as it was' },
+        { value: 'low', label: 'Low', hint: 'faster and cheaper' },
+        { value: 'medium', label: 'Medium', hint: 'the usual balance' },
+        { value: 'high', label: 'High', hint: 'slower, more thorough, costs more' }]);
+      if (level !== 'keep') ref = { ...ref, effort: level as 'low' | 'medium' | 'high' };
+    }
+    let next = now;
+    if (now.mode === 'evil') {
+      const slot = await ui.choose('Where?', [
+        { value: 'main', label: 'As the lead', hint: `replaces ${now.main.model}` },
+        ...now.workers.map((w, i) => ({ value: `w${i}`, label: `In place of ${w.model}` }))]);
+      next = slot === 'main' ? { ...now, main: ref } : { ...now, workers: now.workers.map((w, i) => (`w${i}` === slot ? ref : w)) };
+    } else next = { ...now, main: ref };
+    this.settings.save(next);
+    this.settings.remember(ref);
+    this.engine = this.use(next);
+    ui.log('ok', describe(next));
+  }
+
   // ---- The opening box ----
 
   async run(first?: string): Promise<void> {
@@ -127,8 +162,9 @@ export class Shell {
   }
 
   private async handle(text: string): Promise<void> {
-    const cmd = /^\/(resume|scout|demo|setup|open)(?:\s+([\s\S]*))?$/.exec(text);
+    const cmd = /^\/(resume|scout|demo|setup|open|model|providers)(?:\s+([\s\S]*))?$/.exec(text);
     if (cmd?.[1] === 'setup') { await this.setup(); return; }
+    if (cmd?.[1] === 'model' || cmd?.[1] === 'providers') return this.pickModel();
     if (cmd?.[1] === 'demo') return this.demo();
     if (cmd?.[1] === 'scout') return this.scout(cmd[2] ?? '');
     if (cmd?.[1] === 'resume') return this.resume(cmd[2]);
@@ -353,7 +389,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       case 'models':
         ui.log('info', this.config ? describe(this.config) : 'No model is set up yet. /setup picks one.');
         return true;
-      case 'resume': case 'scout': case 'demo': case 'setup': case 'open': {
+      case 'resume': case 'scout': case 'demo': case 'setup': case 'open': case 'model': case 'providers': {
         const p = ui.prompts[0];
         if (state || !p || p.title !== null) { ui.log('info', state ? 'Leave this project first with /stop' : 'One moment, Rogue is still busy'); return true; }
         p.done({ text: `/${name}${arg ? ` ${arg}` : ''}` });

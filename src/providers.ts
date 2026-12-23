@@ -40,7 +40,17 @@ export const AuthMode = z.enum(['claude-code', 'subscription', 'api-key']);
 export type AuthMode = z.infer<typeof AuthMode>;
 
 /** One model somewhere. `provider` is an id from the list above, or "custom". */
-export const ModelRef = z.object({ provider: z.string(), baseUrl: z.url(), model: z.string().min(1) });
+/** How hard a model is told to think. Only used where the provider understands it. */
+export const Effort = z.enum(['low', 'medium', 'high']);
+export type Effort = z.infer<typeof Effort>;
+/** The thinking budget each level means, in tokens. */
+export const EFFORT_TOKENS: Record<Effort, number> = { low: 2_000, medium: 8_000, high: 24_000 };
+
+/** Providers that understand an effort level at all. Local servers and plain addresses mostly do not. */
+export const takesEffort = (r: { provider: string }): boolean =>
+  r.provider === 'claude-code' || r.provider === 'anthropic' || ['openai', 'openrouter', 'xai', 'groq', 'deepseek'].includes(r.provider);
+
+export const ModelRef = z.object({ provider: z.string(), baseUrl: z.url(), model: z.string().min(1), effort: Effort.optional() });
 export type ModelRef = z.infer<typeof ModelRef>;
 
 export const Config = z.object({
@@ -59,6 +69,10 @@ export const isLocal = (ref: { baseUrl: string }): boolean => ['localhost', '127
 export const label = (r: ModelRef): string => `${r.model} (${provider(r.provider)?.name ?? host(r.baseUrl)})`;
 /** Keys belong to a provider, or to one exact custom address, so a key is never sent anywhere else. */
 export const keyId = (r: { provider: string; baseUrl: string }): string => (r.provider === 'custom' ? `custom ${r.baseUrl}` : r.provider);
+
+/** A model that worked once, kept so it can be offered again without retyping it. */
+export const Place = z.object({ provider: z.string(), baseUrl: z.url(), model: z.string().min(1) });
+export type Place = z.infer<typeof Place>;
 
 /** Tidy an address people paste, or say what is wrong with it. */
 export function endpoint(text: string): { url: string } | { problem: string } {
@@ -107,6 +121,29 @@ export class Settings {
     writeAtomic(this.keysFile, JSON.stringify(all, null, 2) + '\n', 0o600);
   }
   refuse(key: string): void { this.refused.add(key); }
+
+  // ---- Places used before, so they come back ----
+
+  private get placesFile(): string { return join(this.home, 'places.json'); }
+
+  /** Providers and models used before, newest first. Custom endpoints in particular are easy to lose. */
+  places(): Place[] {
+    let raw: string;
+    try { raw = readFileSync(this.placesFile, 'utf8'); } catch { return []; }
+    try {
+      const list = JSON.parse(raw) as unknown;
+      return z.array(Place).safeParse(list).data?.slice(0, 40) ?? [];
+    } catch { return []; }
+  }
+
+  /** Note a model that worked, so /model and /setup can offer it again. */
+  remember(r: ModelRef): void {
+    const id = keyId(r);
+    const rest = this.places().filter((p) => keyId(p) !== id);
+    const list = [{ provider: r.provider, baseUrl: r.baseUrl, model: r.model }, ...rest].slice(0, 40);
+    mkdirSync(this.home, { recursive: true, mode: 0o700 });
+    writeAtomic(this.placesFile, JSON.stringify(list, null, 2) + '\n', 0o600);
+  }
 }
 
 export const CLAUDE_CODE_MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5'];
@@ -130,7 +167,7 @@ export interface ProviderResult {
 }
 
 /** Call the Claude Code CLI provider and map its output to the shared result shape. */
-export async function askClaudeCode(args: { prompt: string; model: string; cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal }): Promise<ProviderResult> {
+export async function askClaudeCode(args: { prompt: string; model: string; effort?: Effort; cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal }): Promise<ProviderResult> {
   const r = await claudeAsk(args);
   return { text: r.text, costUsd: r.costUsd, usage: r.usage };
 }

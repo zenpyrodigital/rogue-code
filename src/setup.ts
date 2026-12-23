@@ -1,13 +1,20 @@
 import { z } from 'zod';
 import { ChatEngine } from './chat.js';
-import { available as claudeAvailable, login as claudeLogin } from './claude-cli.js';
+import { available as claudeAvailable, login as claudeLogin, probe, signedIn } from './claude-cli.js';
 import type { Controller } from './controller.js';
 import { AuthError } from './http.js';
-import { CLAUDE_CODE_MODELS, endpoint, isLocal, label, listModels, looksUncensored, provider, PROVIDERS, type AuthMode, type Config, type ModelRef, type Provider, type Settings } from './providers.js';
+import { CLAUDE_CODE_MODELS, endpoint, isLocal, keyId, label, listModels, looksUncensored, provider, PROVIDERS, takesEffort, type AuthMode, type Config, type Effort, type ModelRef, type Place, type Provider, type Settings } from './providers.js';
 
 type Role = 'single' | 'lead' | 'worker';
 const TITLE: Record<Role, string> = { single: 'Where is your model?', lead: 'Where is your uncensored lead model?', worker: 'Where is a regular model for the work?' };
 const CLAUDE = CLAUDE_CODE_MODELS;
+
+/** The remembered place a typed name most likely means. */
+function first(list: Place[], text: string): number {
+  const q = text.trim().toLowerCase();
+  const i = list.findIndex((p) => `${p.provider} ${p.baseUrl} ${p.model}`.toLowerCase().includes(q));
+  return i < 0 ? 0 : i;
+}
 
 /** The /setup wizard: which models Rogue uses, and their keys. */
 export class Setup {
@@ -45,9 +52,18 @@ export class Setup {
       if (!at) continue;
       const model = await this.name(role, at);
       if (!model) continue;
-      const ref = { ...at.where, model };
-      if (await this.works(ref)) { this.ui.log('ok', `${label(ref)} is ready`); return ref; }
+      const ref = { ...at.where, model, effort: await this.effortFor(at.where) };
+      if (await this.works(ref)) { this.settings.remember(ref); this.ui.log('ok', `${label(ref)} is ready`); return ref; }
     }
+  }
+
+  /** How hard it should think, where the provider understands an effort level. */
+  private async effortFor(where: Omit<ModelRef, 'model'>): Promise<Effort | undefined> {
+    if (!takesEffort(where)) return undefined;
+    return this.ui.choose('How hard should it think?', [
+      { value: 'medium' as const, label: 'Medium', hint: 'the usual balance' },
+      { value: 'low' as const, label: 'Low', hint: 'faster and cheaper' },
+      { value: 'high' as const, label: 'High', hint: 'slower, more thorough, costs more' }]);
   }
 
   /** Sign in with Claude Code CLI in the user's terminal. Returns false when unavailable or failed. */
@@ -69,30 +85,66 @@ export class Setup {
     }
   }
 
-  /** Ask how to sign in to Claude: subscription via Claude Code CLI, or API key. */
+  /** Ask how to sign in to Claude: an existing sign-in, a fresh one, or an API key. */
   private async claudeAuth(): Promise<'claude-code' | 'api-key'> {
+    const { ui } = this;
+    if (!claudeAvailable(this.env)) {
+      ui.log('error', 'Install the Claude Code CLI (`claude`) to use your Claude subscription, or choose API key instead.');
+      return this.apiKeyOrRetry();
+    }
+    // Already signed in: do not drag the user through a browser login again.
+    if (await signedIn(this.env)) {
+      ui.log('info', 'Claude Code CLI is already signed in on this computer. Its credentials are under ~/.claude.');
+      const pick = await ui.choose('Use the sign-in that is already here?', [
+        { value: 'use', label: 'Yes, use it' },
+        { value: 'again', label: 'Sign in again', hint: 'for another account' },
+        { value: 'api-key', label: 'API key instead' }]);
+      if (pick === 'use') return 'claude-code';
+      if (pick === 'api-key') return 'api-key';
+      if (await this.subscriptionLogin()) return 'claude-code';
+      return this.apiKeyOrRetry();
+    }
     for (;;) {
-      const hasCli = claudeAvailable(this.env);
-      const choice = await this.ui.choose('How do you want to sign in to Claude?', [
-        { value: 'claude-code', label: 'Claude subscription (Claude Code CLI)', hint: hasCli ? 'uses ~/.claude' : 'install claude CLI first' },
+      const choice = await ui.choose('How do you want to sign in to Claude?', [
+        { value: 'claude-code', label: 'Claude subscription (Claude Code CLI)', hint: 'uses ~/.claude' },
         { value: 'api-key', label: 'API key', hint: 'stored in ~/.rogue/keys.json' }]);
       if (choice === 'api-key') return 'api-key';
-      if (!hasCli) {
-        this.ui.log('error', 'Install the Claude Code CLI (`claude`) to use your Claude subscription, or choose API key instead.');
-        continue;
-      }
       if (await this.subscriptionLogin()) return 'claude-code';
+      return this.apiKeyOrRetry();
     }
+  }
+
+  /** A login that failed: fall back to a key rather than asking the same question forever. */
+  private async apiKeyOrRetry(): Promise<'claude-code' | 'api-key'> {
+    const again = await this.ui.choose('Sign in to Claude again?', [
+      { value: 'key', label: 'Use an API key instead' },
+      { value: 'retry', label: 'Try the sign-in again' }]);
+    if (again === 'key') return 'api-key';
+    return (await this.subscriptionLogin()) ? 'claude-code' : this.apiKeyOrRetry();
   }
 
   /** Pick a provider and get a key that works there. Null means: choose again. */
   private async place(role: Role): Promise<{ where: Omit<ModelRef, 'model'>; models: string[] } | null> {
     const { ui } = this;
-    // Uncensored models mostly run locally or behind OpenRouter or a custom address.
+    // Anything used before comes first: retyping an endpoint and its key is the annoying part.
+    const before = this.settings.places();
     const rank = (p: Provider): number => (role === 'lead' ? (p.local ? 0 : p.id === 'openrouter' ? 1 : p.cli ? 3 : 2) : p.cli ? 0 : p.local ? 1 : 0);
     const id = await ui.choose(TITLE[role], [
+      ...(before.length ? [{ value: 'saved', label: 'A provider you used before', hint: `${before.length} remembered` }] : []),
       ...[...PROVIDERS].sort((a, b) => rank(a) - rank(b)).map((p) => ({ value: p.id, label: p.name, hint: p.cli ? (claudeAvailable(this.env) ? 'uses ~/.claude' : 'claude not on PATH') : p.local ? 'on this computer' : this.settings.key({ provider: p.id, baseUrl: p.baseUrl }) ? 'key found' : undefined })),
       { value: 'custom', label: 'Custom endpoint', hint: 'any OpenAI-compatible address' }]);
+    if (id === 'saved' && before.length) {
+      const pick = await ui.search('Which one?', before.map((p) => ({ value: `${p.provider}|${p.baseUrl}|${p.model}`, label: label(p) })));
+      const chosen = 'value' in pick ? pick.value : (() => {
+        const p = before[first(before, pick.text)]!;
+        return `${p.provider}|${p.baseUrl}|${p.model}`;
+      })();
+      const [provider_, baseUrl, model] = chosen.split('|') as [string, string, string];
+      const where = { provider: provider_, baseUrl };
+      // The key is still on disk, or the place would not be here.
+      if (!this.settings.key(where) && !provider(provider_)?.local && provider_ !== 'custom') await this.keyFlow(provider_, baseUrl, provider(provider_));
+      return { where, models: before.filter((p) => keyId(p) === keyId(where)).map((p) => p.model).concat([model]).filter((m, k, all) => all.indexOf(m) === k) };
+    }
     const known = provider(id);
     if (known?.cli || id === 'anthropic') {
       const choice = await this.claudeAuth();
@@ -159,7 +211,12 @@ export class Setup {
     }
     const first = (id: string): number => (where.provider === 'anthropic' || where.provider === 'claude-code' ? (CLAUDE.indexOf(id) + 1 || 9) : role === 'lead' ? (looksUncensored(id) ? 0 : 1) : 0);
     const shown = [...models].sort((a, b) => first(a) - first(b));
-    if (role === 'lead' && !models.some(looksUncensored)) ui.log('info', 'None of these has a name that uncensored models usually have. Any model can lead, but a regular one may decline things.');
+    if (role === 'lead' && !models.some(looksUncensored)) {
+      // Saying it once, plainly, beats warning about something the user already chose on purpose.
+      ui.log('info', where.provider === 'claude-code'
+        ? 'Claude models are all censored, so a Claude lead declines like the workers do. That still works: the lead is the one that rewords a refused job. A local or OpenRouter uncensored model gets more past them.'
+        : 'None of these has a name that uncensored models usually have. Any model can lead, but a regular one may decline things.');
+    }
     for (;;) {
       const r = await ui.search(role === 'lead' ? 'Which model leads?' : 'Which model?', shown.map((m) => ({ value: m, label: m })));
       if ('value' in r) return r.value;
@@ -170,7 +227,19 @@ export class Setup {
 
   /** One tiny call, so a wrong choice shows up now and not halfway through a project. */
   private async works(ref: ModelRef): Promise<boolean> {
-    if (ref.provider === 'anthropic' || ref.provider === 'claude-code') return true; // auth was just checked
+    // An API key was just used to list models, so it works. A CLI sign-in is only known to exist,
+    // so ask it something small: that is what a stale or revoked login fails on.
+    if (ref.provider === 'anthropic') return true;
+    if (ref.provider === 'claude-code') {
+      this.ui.busy(`Trying ${ref.model}`);
+      try { await probe(ref.model, this.env, ref.effort); return true; }
+      catch (e) {
+        this.ui.busy(null);
+        this.ui.log('error', (e as Error).message);
+        return await this.ui.choose(`${ref.model} did not answer through the Claude Code CLI`, [{ value: 'signin', label: 'Sign in to Claude again' }, { value: 'other', label: 'Choose another' }, { value: 'keep', label: 'Use it anyway' }])
+          .then(async (pick) => (pick === 'keep' ? true : pick === 'other' ? false : (await this.subscriptionLogin()) && (await this.works(ref))));
+      } finally { this.ui.busy(null); }
+    }
     this.ui.busy(`Trying ${ref.model}`);
     try {
       await new ChatEngine(ref, { key: async () => this.settings.key(ref), reject: () => {} }).structured('check', z.object({ ready: z.boolean() }), 'This is a connection check. Say that you are ready.', { budgetUsd: 1, signal: new AbortController().signal, spent: () => {}, log: () => {} });

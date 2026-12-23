@@ -68,7 +68,7 @@ export class EvilEngine implements Engine {
   scanner(): Engine {
     const ref = this.config.workers[0];
     if (!ref) return this.lead;
-    return ref.provider === 'anthropic' ? new ClaudeEngine(this.auth(ref), ref.model) : new ChatEngine(ref, this.auth(ref));
+    return ref.provider === 'anthropic' ? new ClaudeEngine(this.auth(ref), ref.model, ref.effort) : new ChatEngine(ref, this.auth(ref));
   }
 
   async build(job: BuildJob, outer: CallContext) {

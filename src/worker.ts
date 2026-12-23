@@ -24,7 +24,7 @@ process.on('message', (m: ToWorker) => {
 async function work(j: WorkerStart): Promise<void> {
   let refused = false;
   const auth = { key: async () => { if (refused) throw new AuthError('The key was not accepted'); return j.key; }, reject: () => { refused = true; } };
-  const engine = j.ref.provider === 'anthropic' ? new ClaudeEngine(auth, j.ref.model) : new ChatEngine(j.ref, auth);
+  const engine = j.ref.provider === 'anthropic' ? new ClaudeEngine(auth, j.ref.model, j.ref.effort) : new ChatEngine(j.ref, auth);
   const far = (name: keyof BuildTools) => (...args: unknown[]): Promise<string> => ask<string>({ what: 'tool', name, args });
   // Notes are fetched ahead, because the engines look for them without waiting.
   let notes: string[] = [];

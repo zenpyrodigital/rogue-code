@@ -14,6 +14,9 @@ interface Reply { choices?: { finish_reason?: string; message?: { content?: stri
 const MAX_TURNS = 150;
 /** Room kept for the conversation. Well under any window worth using, since the estimate is crude. */
 const MAX_TOKENS = 96_000;
+/** Providers that take an effort level as `reasoning_effort`. */
+const REASONING = new Set(['openai', 'openrouter', 'xai', 'groq', 'deepseek']);
+
 /** Tools that only read, so they can be in flight together. */
 const READ_ONLY = new Set(['list_files', 'read_file', 'search', 'list_source', 'read_source']);
 /** Dollars per token, used when a provider does not say what a call cost. High on purpose, so a spend limit stops early rather than late. */
@@ -29,7 +32,7 @@ export class ChatEngine implements Engine {
     if (spent.usd >= ctx.budgetUsd) throw new BudgetError('Spend limit reached');
     if (this.ref.provider === 'claude-code') {
       const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
-      const r = await askClaudeCode({ prompt, model: this.ref.model, cwd, signal: ctx.signal });
+      const r = await askClaudeCode({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal });
       spent.usd += r.costUsd;
       ctx.spent(r.costUsd);
       ctx.tokens?.(r.usage.output_tokens ?? r.text.length / 4);
@@ -39,7 +42,7 @@ export class ChatEngine implements Engine {
     let r: Reply;
     try {
       r = await post(`${this.ref.baseUrl}/chat/completions`, key ? { authorization: `Bearer ${key}` } : {},
-        { model: this.ref.model, messages, ...extra, ...(this.ref.provider === 'openrouter' ? { usage: { include: true } } : {}) }, ctx.signal) as Reply;
+        { model: this.ref.model, messages, ...extra, ...(this.ref.provider === 'openrouter' ? { usage: { include: true } } : {}), ...(this.ref.effort && REASONING.has(this.ref.provider) ? { reasoning_effort: this.ref.effort } : {}) }, ctx.signal) as Reply;
     } catch (e) { if (e instanceof AuthError) this.auth.reject(); throw e; }
     const u = r.usage;
     const usd = isLocal(this.ref) ? 0 : u?.cost ?? (u?.prompt_tokens ?? 0) * GUESS.in + (u?.completion_tokens ?? 0) * GUESS.out;

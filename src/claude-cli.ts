@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { z } from 'zod';
+import { EFFORT_TOKENS } from './providers.js';
 
 const BIN = 'claude';
 const LOGIN_COMMANDS = [['setup-token'], ['auth', 'login']] as const;
@@ -34,6 +36,8 @@ export type AskResult = z.infer<typeof AskResult>;
 export interface AskOptions {
   prompt: string;
   model: string;
+  /** How much room the model gets to think. */
+  effort?: 'low' | 'medium' | 'high';
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -67,6 +71,39 @@ export function available(env: NodeJS.ProcessEnv = process.env): boolean {
   return findClaude(env) !== null;
 }
 
+function runCaptured(bin: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, [...args], { stdio: ['ignore', 'pipe', 'pipe'], env });
+    const out: Buffer[] = [];
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    child.stdout.on('data', (c: Buffer) => out.push(c));
+    child.stderr.on('data', (c: Buffer) => out.push(c));
+    child.once('error', () => { clearTimeout(timer); resolve({ code: 1, out: '' }); });
+    child.once('close', (code) => { clearTimeout(timer); resolve({ code: code ?? 1, out: Buffer.concat(out).toString('utf8') }); });
+  });
+}
+
+/**
+ * True when the CLI already holds a sign-in. Worth asking before opening a browser again: the
+ * credential lives in the keychain on macOS and in a file elsewhere, so a second login is mostly
+ * an annoyance, and skipping it is what makes the subscription feel remembered.
+ */
+export async function signedIn(env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const bin = findClaude(env);
+  if (!bin) return false;
+  const r = await runCaptured(bin, ['auth', 'status'], env, 8000);
+  if (r.code === 0 && !/not (logged|signed) in|no (credential|token|account)|logged out/i.test(r.out)) return true;
+  // The CLI keeps its credentials here, or in the keychain under macOS when it is left out.
+  const dir = env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
+  try { return existsSync(join(dir, '.credentials.json')); } catch { return false; }
+}
+
+/** One tiny real call, so a dead sign-in shows up now rather than halfway through an app. */
+export async function probe(model: string, env: NodeJS.ProcessEnv = process.env, effort?: 'low' | 'medium' | 'high'): Promise<void> {
+  const r = await ask({ prompt: 'Reply with the single word: ready', model, effort, env, signal: AbortSignal.timeout(45_000) });
+  if (!r.text.trim()) throw new Error(`${BIN} answered nothing. Run \`${BIN} setup-token\` and try again.`);
+}
+
 function runInherited(bin: string, args: readonly string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, [...args], { stdio: 'inherit', env });
@@ -92,12 +129,13 @@ export async function login(options: { env?: NodeJS.ProcessEnv } = {}): Promise<
 }
 
 /** Call `claude -p --output-format json --model <model>` with the prompt on stdin. */
-export async function ask({ prompt, model, cwd, env = process.env, signal }: AskOptions): Promise<AskResult> {
+export async function ask({ prompt, model, effort, cwd, env = process.env, signal }: AskOptions): Promise<AskResult> {
   const bin = findClaude(env);
   if (!bin) throw new Error('Claude Code CLI (`claude`) was not found on PATH.');
 
   const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
-    const child = spawn(bin, ['-p', '--output-format', 'json', '--model', model], {
+    const args = ['-p', '--output-format', 'json', '--model', model, ...(effort ? ['--max-thinking-tokens', String(EFFORT_TOKENS[effort])] : [])];
+    const child = spawn(bin, args, {
       cwd,
       env: { ...env, CLAUDE_CODE_ENTRYPOINT: 'claude-code' },
       stdio: ['pipe', 'pipe', 'pipe'],

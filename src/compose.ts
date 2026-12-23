@@ -45,6 +45,7 @@ export function matches<T extends { value: string; label: string }>(choices: T[]
 export const COMMANDS: { name: string; arg?: string; help: string; where: 'home' | 'project' | 'both' }[] = [
   { name: 'setup', help: 'Choose your models and keys: single or evil mode', where: 'home' },
   { name: 'models', help: 'Show which models are in use', where: 'both' },
+  { name: 'model', help: 'Pick a provider and model you have used before', where: 'both' },
   { name: 'open', arg: '<folder>', help: 'Change a project in another folder', where: 'home' },
   { name: 'resume', help: 'Go back to an earlier project', where: 'home' },
   { name: 'scout', arg: '<words>', help: 'Find and vet projects without building', where: 'home' },

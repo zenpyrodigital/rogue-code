@@ -44,9 +44,11 @@ These are drawn with Rogue's own interface. The projects and answers in them are
 - **Local:** Ollama, LM Studio
 - **Custom endpoint:** any address that speaks OpenAI's chat completions format
 
-Type to search the list of models, and press ← → to switch pages.
+Type to search the list of models, and press ← → to switch pages. After a model, Rogue asks how hard it should think: low, medium or high. That is passed on where the provider understands it — as a thinking budget for Claude, and as `reasoning_effort` for OpenAI, OpenRouter, xAI, Groq and DeepSeek. Local servers get nothing, and `/model` can change it later without the rest of the wizard.
 
-**Claude subscription login:** pick **Claude subscription (Claude Code CLI)** during setup to sign in directly in the terminal with your Claude account. Rogue runs the `claude` CLI's own login command and stores no Anthropic key. Credentials stay under `~/.claude`. Requests go through the `claude` CLI. If `claude` is missing, Rogue tells you to install it and offers **API key** instead.
+**Claude subscription login:** pick **Claude subscription (Claude Code CLI)** during setup. If you are already signed in on this computer, Rogue says so and uses it; otherwise it runs the `claude` CLI's own login command and stores no Anthropic key. Either way it makes one small call with the chosen model, so a dead sign-in shows up now. Credentials stay under `~/.claude`. Requests go through the `claude` CLI. If `claude` is missing, Rogue tells you to install it and offers **API key** instead.
+
+**Your models come back.** Every provider, endpoint and model that worked is kept in `~/.rogue/places.json` (only your account can read it), with its key in `~/.rogue/keys.json`. `/setup` offers them before asking you to type an address again, and `/model` lists them so you can switch — for the lead, or for one worker — without the wizard.
 
 **Single mode:** one model does everything.
 
@@ -60,7 +62,7 @@ Say what you want in your own words. Rogue asks questions about your idea, and y
 
 While it works, a line above the prompt names what it is doing in ruder words than it should, the devil beside it laughs, and a highlight runs along the words. When nothing has come back for twenty seconds it says so.
 
-`/help` lists the commands. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
+`/help` lists the commands. `/model` switches to a provider and model you have used before. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
 
 ## Changing a project you already have
 
