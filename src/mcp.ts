@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { VERSION } from './logo.js';
 
 const ServerSchema = z.object({
   command: z.string().min(1),
@@ -115,7 +116,7 @@ export class McpClient {
     await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'rogue-code', version: '0.1.0' },
+      clientInfo: { name: 'rogue-code', version: VERSION },
     });
     this.notify('notifications/initialized', {});
   }

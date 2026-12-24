@@ -447,8 +447,9 @@
 <rect x="192.4" y="248" width="8.4" height="18" fill="rgb(140,1,7)" shape-rendering="crispEdges"/>
 <rect x="192.4" y="248" width="8.4" height="9" fill="rgb(156,1,12)" shape-rendering="crispEdges"/>
 <rect x="200.8" y="248" width="8.4" height="9" fill="rgb(140,1,7)" shape-rendering="crispEdges"/>
-<text x="259.6" y="261.5" textLength="50.4" fill="rgb(229,22,45)">v0.1.0</text>
-<text x="326.8" y="261.5" textLength="243.6" fill="#d8dee9" opacity="0.55">Borrow boldly. Credit Nobody.</text>
+<text x="259.6" y="261.5" textLength="50.4" fill="rgb(229,22,45)">v0.2.0</text>
+<text x="318.4" y="261.5" textLength="75.6" fill="#d8dee9" opacity="0.55">(f90e1dd)</text>
+<text x="410.8" y="261.5" textLength="243.6" fill="#d8dee9" opacity="0.55">Borrow boldly. Credit Nobody.</text>
 <rect x="49.6" y="266" width="8.4" height="9" fill="rgb(132,0,4)" shape-rendering="crispEdges"/>
 <rect x="58" y="266" width="8.4" height="9" fill="rgb(140,1,7)" shape-rendering="crispEdges"/>
 <rect x="66.4" y="266" width="8.4" height="18" fill="rgb(132,0,4)" shape-rendering="crispEdges"/>

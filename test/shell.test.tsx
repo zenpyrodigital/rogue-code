@@ -170,6 +170,27 @@ test('/update: at once when idle, otherwise after the step; a failed one carries
   assert.ok(quit); assert.deepEqual(did, ['failed', 'failed', 'ok']); assert.deepEqual(shell.restart, ['resume', app]); t.unmount();
 });
 
+test('/update runs immediately when waiting at an in-project prompt and resumes the project', async () => {
+  const demo = new DemoEngine();
+  const engine: Engine = {
+    build: (j, x) => demo.build(j, x),
+    structured: async (n, s, p, x) => (n === 'intent' ? s.parse({ action: 'build', name: 'Z', idea: 'z', query: '', reply: '' }) : demo.structured(n, s, p, x)),
+  };
+  const { shell, sees, type, t, app } = open(engine);
+  let applied = false;
+  (shell as any).o.findUpdate = async () => ({ label: 'version 2.0.0', apply: async () => { applied = true; } });
+  let quit = false; shell.onQuit = () => { quit = true; };
+  void shell.run();
+  await sees(/What do you want/);
+  await type('z');
+  await sees(/Who will use it/); // idle at an in-project question
+  await type('/update');
+  for (let i = 0; i < 150 && !quit; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(applied); assert.ok(quit);
+  assert.deepEqual(shell.restart, ['resume', app]);
+  t.unmount();
+});
+
 test('/cost, /skills, /skill, /memory, and /compact commands work from the shell', async () => {
   const seenPrompts: string[] = [];
   const engine: Engine = {

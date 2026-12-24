@@ -15,38 +15,38 @@
 <rect x="16" y="202" width="16.8" height="2" fill="#7fd88f"/>
 <text x="41.2" y="207.5" textLength="25.2" fill="#7fd88f" font-weight="700">VET</text>
 <path d="M20.2 230v-4q0 -5 4.2 -5" fill="none" stroke="#7b8394" stroke-width="1.2"/>
-<rect x="24.4" y="220.4" width="537.6" height="1.2" fill="#7b8394"/>
-<path d="M566.2 230v-4q0 -5 -4.2 -5" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<rect x="24.4" y="220.4" width="621.6" height="1.2" fill="#7b8394"/>
+<path d="M650.2 230v-4q0 -5 -4.2 -5" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 230v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <text x="32.8" y="243.5" textLength="126" fill="#7fd88f" font-weight="700">Vetted projects</text>
-<path d="M566.2 230v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 230v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 248v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
-<path d="M566.2 248v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 248v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 266v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <text x="32.8" y="279.5" textLength="16.8" fill="#d8dee9" font-weight="700">88</text>
 <text x="66.4" y="279.5" textLength="134.4" fill="#d8dee9" font-weight="700">example/calendar</text>
-<path d="M566.2 266v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 266v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 284v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <text x="32.8" y="297.5" textLength="428.4" fill="#d8dee9">calendar | 4200 stars | upkeep 9/10 | security 7/10</text>
-<path d="M566.2 284v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 284v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 302v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <text x="32.8" y="315.5" textLength="378" fill="#d8dee9">Day and week views that are easy to lift out.</text>
-<path d="M566.2 302v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 302v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 320v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
-<path d="M566.2 320v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 320v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 338v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <text x="32.8" y="351.5" textLength="16.8" fill="#d8dee9" font-weight="700">71</text>
 <text x="66.4" y="351.5" textLength="159.6" fill="#d8dee9" font-weight="700">example/booking-app</text>
-<path d="M566.2 338v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 338v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 356v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <text x="32.8" y="369.5" textLength="436.8" fill="#d8dee9">whole app | 9100 stars | upkeep 9/10 | security 7/10</text>
-<path d="M566.2 356v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 356v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 374v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <text x="32.8" y="387.5" textLength="361.2" fill="#d8dee9">Close match, but much larger than you need.</text>
-<path d="M566.2 374v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<path d="M650.2 374v18" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <path d="M20.2 392v4q0 5 4.2 5" fill="none" stroke="#7b8394" stroke-width="1.2"/>
-<rect x="24.4" y="400.4" width="537.6" height="1.2" fill="#7b8394"/>
-<path d="M566.2 392v4q0 5 -4.2 5" fill="none" stroke="#7b8394" stroke-width="1.2"/>
+<rect x="24.4" y="400.4" width="621.6" height="1.2" fill="#7b8394"/>
+<path d="M650.2 392v4q0 5 -4.2 5" fill="none" stroke="#7b8394" stroke-width="1.2"/>
 <rect x="16" y="436" width="16.8" height="2" fill="#7fd88f"/>
 <text x="41.2" y="441.5" textLength="58.8" fill="#7fd88f" font-weight="700">PROPOSE</text>
 <text x="24.4" y="477.5" textLength="100.8" fill="#d8dee9" font-weight="700">Which stack?</text>

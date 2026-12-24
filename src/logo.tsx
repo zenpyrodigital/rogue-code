@@ -1,10 +1,28 @@
 import { Box, Text } from 'ink';
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { useEffect, useRef, useState } from 'react';
 import { LOGO, LOGO_COLORS } from './logo-data.js';
 import { GLYPHS, phrase, STALLED } from './verb.js';
 
-export const VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
+const ROOT = dirname(fileURLToPath(new URL('../package.json', import.meta.url)));
+export const VERSION = (JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }).version;
+
+/** Short git commit hash when running from a git clone, read straight from `.git` (no subprocess). */
+function readGitSha(): string | null {
+  try {
+    const head = readFileSync(join(ROOT, '.git', 'HEAD'), 'utf8').trim();
+    if (/^[0-9a-f]{7,}$/i.test(head)) return head.slice(0, 7);
+    const ref = /^ref:\s+(.+)$/.exec(head)?.[1];
+    if (!ref) return null;
+    try { return readFileSync(join(ROOT, '.git', ref), 'utf8').trim().slice(0, 7) || null; } catch { /* packed-refs fallback */ }
+    const packed = readFileSync(join(ROOT, '.git', 'packed-refs'), 'utf8');
+    const line = packed.split('\n').find((l) => l.endsWith(` ${ref}`));
+    return line ? line.slice(0, 7) : null;
+  } catch { return null; }
+}
+export const COMMIT = readGitSha();
 
 const RED = '#e5162d';
 
@@ -37,7 +55,7 @@ export function Banner({ columns, color }: { columns: number; color: boolean }) 
       <Box flexDirection="column">
         {columns >= 30 ? WORDS.map((w, i) => <Box key={i} flexDirection="column" marginBottom={1}>{w.map((l, j) => <Text key={j} bold color={i === 0 ? RED : undefined}>{l}</Text>)}</Box>)
           : <Text bold color={RED}>Rogue Code</Text>}
-        <Text><Text color={RED}>v{VERSION}</Text><Text dimColor>  Borrow boldly. Credit Nobody.</Text></Text>
+        <Text><Text color={RED}>v{VERSION}</Text>{COMMIT && columns >= 40 ? <Text dimColor> ({COMMIT})</Text> : null}<Text dimColor>  Borrow boldly. Credit Nobody.</Text></Text>
       </Box>
     </Box>
   );

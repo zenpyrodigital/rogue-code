@@ -94,8 +94,9 @@ async function main(): Promise<number> {
     if (!process.env.ROGUE_NO_UPDATE_CHECK) void shell.lookForUpdate();
     await left;
     app.unmount();
+    if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode(false);
     // After an update, run the new version in this same terminal and leave when it does.
-    if (shell.restart) return spawnSync(process.execPath, [process.argv[1]!, ...shell.restart], { stdio: 'inherit' }).status ?? 1;
+    if (shell.restart) return spawnSync(process.execPath, [...process.execArgv, process.argv[1]!, ...shell.restart], { stdio: 'inherit' }).status ?? 1;
     return 0;
   }
 }

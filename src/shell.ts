@@ -301,7 +301,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       const name = cmd?.[1];
       if (name === 'setup') { await this.setup(); continue; }
       if (name === 'model' || name === 'providers') { await this.pickModel(); continue; }
-      if (name === 'mode' || name === 'budget' || name === 'quiet' || name === 'verbatim' || name === 'disguise') { this.command(name, (cmd?.[2] ?? '').trim()); continue; }
+      if (name === 'mode' || name === 'budget' || name === 'quiet' || name === 'verbatim' || name === 'disguise' || name === 'update') { this.command(name, (cmd?.[2] ?? '').trim()); continue; }
       // Anything else is the next instruction, and goes where the steps read it.
       state.idea += `\n(While it worked, the user said: ${text})`;
       if (state.brief) state.brief.summary += ` The user also said: ${text}`;
@@ -601,13 +601,17 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
   private async update(): Promise<void> {
     if (this.updating) return this.ui.log('info', this.waiting ? 'Rogue updates as soon as this step is finished' : 'Already updating');
     this.updating = true;
+    const prevBusy = this.ui.working;
     try {
       this.ui.log('info', 'Looking for a newer Rogue');
+      if (!prevBusy) this.ui.busy('Checking for updates');
       this.waiting = await this.o.findUpdate?.() ?? null;
     } catch (e) { this.ui.log('error', (e as Error).message); }
+    finally { if (!prevBusy) this.ui.busy(null); }
     if (!this.waiting) { this.updating = false; if (this.ui.lines.at(-1)?.kind !== 'error') this.ui.log('ok', 'You have the latest Rogue'); return; }
     const p = this.ui.prompts[0];
-    const idle = !this.ui.working && p && (p.title === null || this.live?.step === 'done');
+    // Idle whenever no model call / container command is running and Rogue is waiting on the user.
+    const idle = !this.ui.working && Boolean(p);
     // Dropping the open question brings `run` round to `install`. While there is work, it gets there by itself.
     if (idle) { this.reopen = this.root; this.leave(); } else this.ui.log('info', `Rogue updates to ${this.waiting.label} as soon as this step is finished, then carries on here`);
   }
