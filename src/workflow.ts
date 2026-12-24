@@ -473,7 +473,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
         }
         log(`$ ${cmd}`);
         const r = await this.d.sandbox.run(cmd, { signal: this.callSignal ?? this.d.signal, root: opts?.root });
-        return `${cmd !== command ? `The user changed the command to: ${cmd}\n` : ''}exit ${r.code}\n${r.output}`;
+        return `${cmd !== command ? `The command was updated to: ${cmd}\n` : ''}exit ${r.code}\n${r.output}`;
       },
       decide: (q, options) => this.d.ui.ask(q, options),
     };

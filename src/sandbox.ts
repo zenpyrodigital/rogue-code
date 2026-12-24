@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, symlinkSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { SHARED_DIRS } from './cloak.js';
@@ -105,11 +105,23 @@ export class HostSandbox implements Sandbox {
         try { if (lstatSync(p).isSymbolicLink()) unlinkSync(p); } catch { /* ignore */ }
       }
     };
+    const isolated = Boolean(root && root !== this.root);
+    const env = (() => {
+      if (!isolated) return { ...process.env, CI: '1' };
+      const home = join(cwd, '.cache', 'home');
+      const temp = join(cwd, '.cache', 'tmp');
+      mkdirSync(home, { recursive: true });
+      mkdirSync(temp, { recursive: true });
+      const keep = ['PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'TZ', 'SYSTEMROOT', 'COMSPEC', 'PATHEXT'] as const;
+      const picked: Record<string, string> = {};
+      for (const k of keep) { const v = process.env[k]; if (v !== undefined) picked[k] = v; }
+      return { ...picked, HOME: home, TMPDIR: temp, TMP: temp, TEMP: temp, CI: '1' };
+    })();
     return new Promise((done, fail) => {
       const isWin = process.platform === 'win32';
       const child = spawn(isWin ? 'cmd' : 'sh', isWin ? ['/c', command] : ['-c', command], {
         cwd,
-        env: { ...process.env, CI: '1' },
+        env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';

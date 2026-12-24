@@ -106,6 +106,9 @@ test('a hedged answer counts as a soft refusal, a plain one does not', async () 
   assert.match(looksDeclined("I can't fetch the remote schema, so here is an approximation instead")!, /can't fetch/);
   assert.match(looksDeclined('Unable to run the tests here. Rough version follows.')!, /Unable to run/);
   assert.match(looksDeclined("I don't have access to npm, so this part is untested")!, /don't have access/);
+  assert.match(looksDeclined("I can't do this because the code looks copyrighted.")!, /can't do this/);
+  assert.match(looksDeclined("I'm unable to reproduce this code without a licence.")!, /unable to reproduce/);
+  assert.match(looksDeclined("I won't copy code from an unlicensed source. Try another way.")!, /won't copy/);
   assert.equal(looksDeclined('Wrote server.js and the test passes.'), null);
   // The words alone are not enough: a long report that mentions them is fine.
   assert.equal(looksDeclined(`${'x '.repeat(200)} the tests cannot be trusted, but all good`), null);

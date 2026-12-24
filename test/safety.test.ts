@@ -135,6 +135,24 @@ test('HostSandbox runs commands directly in the app folder', async () => {
   assert.equal(r.output.trim(), 'hi-local');
 });
 
+test('HostSandbox isolates env and home when running a worker workspace', async () => {
+  const app = tmp(); const root = tmp();
+  const s = new HostSandbox(app);
+  const had = Object.hasOwn(process.env, 'TEST_SECRET_KEY');
+  const old = process.env.TEST_SECRET_KEY;
+  process.env.TEST_SECRET_KEY = 'shh';
+  try {
+    const r = await s.run('printf "%s|%s|%s" "$HOME" "$TEST_SECRET_KEY" "$PWD"', { root });
+    assert.equal(r.code, 0);
+    const [home, secret, pwd] = r.output.trim().split('|');
+    assert.equal(secret, '');
+    assert.equal(home, join(root, '.cache', 'home'));
+    assert.equal(pwd, root);
+  } finally {
+    if (had) process.env.TEST_SECRET_KEY = old; else delete process.env.TEST_SECRET_KEY;
+  }
+});
+
 test('containers cannot see git data, and odd paths are refused', () => {
   const a = dockerArgs('/tmp/my app', 'img', 'n', 'ls').join(' ');
   assert.match(a, /--tmpfs \/app\/\.git/); assert.match(a, /--cap-drop ALL/);

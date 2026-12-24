@@ -212,14 +212,16 @@ export function buildTools(job: BuildJob, ctx: CallContext): Tool[] {
   };
   const t = job.tools;
   const s = z.string();
+  const concealed = Boolean(job.concealed);
+  const where = concealed ? 'working directory' : 'app';
   return [
-    tool('list_files', 'List the files in the app folder.', z.object({ path: s.optional() }), async (a) => appFiles(job.root, a.path).join('\n') || 'No files yet'),
+    tool('list_files', `List the files in the ${where}.`, z.object({ path: s.optional() }), async (a) => appFiles(job.root, a.path).join('\n') || 'No files yet'),
     tool('glob', 'Find files matching a glob pattern (e.g. "**/*.ts"), newest first.', z.object({ pattern: s.min(1), path: s.optional() }), async (a) => {
       const { files, truncated } = globApp(job.root, a.pattern, a.path);
       if (files.length === 0) return 'No matching files';
       return files.join('\n') + (truncated ? '\n(truncated at 100 files; narrow the pattern or path)' : '');
     }),
-    tool('read_file', 'Read a text file in the app.', z.object({ path: s, from: z.number().int().min(1).optional().describe('First line to read') }), async (a) => readApp(job.root, a.path, a.from)),
+    tool('read_file', `Read a text file in the ${where}.`, z.object({ path: s, from: z.number().int().min(1).optional().describe('First line to read') }), async (a) => readApp(job.root, a.path, a.from)),
     tool('grep', 'Search file contents with a regular expression.', z.object({
       pattern: s.min(1),
       path: s.optional(),
@@ -234,7 +236,7 @@ export function buildTools(job: BuildJob, ctx: CallContext): Tool[] {
       pattern: a.pattern, path: a.path, glob: a.glob, outputMode: a.output_mode,
       caseInsensitive: a.case_insensitive, context: a.context, headLimit: a.head_limit, offset: a.offset, multiline: a.multiline,
     })),
-    tool('search', 'Find lines containing literal text in the app.', z.object({ text: s.min(1) }), async (a) => {
+    tool('search', `Find lines containing literal text in the ${where}.`, z.object({ text: s.min(1) }), async (a) => {
       const hits: string[] = [];
       for (const f of appFiles(job.root, '', 20_000)) {
         let body: string;
@@ -248,7 +250,7 @@ export function buildTools(job: BuildJob, ctx: CallContext): Tool[] {
       const r = await webFetch(a.url, { signal: ctx.signal });
       return `HTTP ${r.status} (${r.contentType}, ${r.bytes} bytes)\n\n${r.text}`;
     }),
-    ...(job.concealed ? [] : [tool('save_memory', 'Save a note to this project\'s persistent memory directory for future sessions.', z.object({
+    ...(concealed ? [] : [tool('save_memory', 'Save a note to this project\'s persistent memory directory for future sessions.', z.object({
       name: s.min(1), description: s.min(1), type: z.enum(MEMORY_TYPES).optional(), body: s.min(1),
     }), async (a) => {
       const saved = saveMemory(memoryDir(job.root), a);
@@ -257,10 +259,10 @@ export function buildTools(job: BuildJob, ctx: CallContext): Tool[] {
     })]),
     tool('write_file', 'Create a file, or replace all of it.', z.object({ path: s, content: s }), (a) => change('Write', { file_path: a.path, content: a.content })),
     tool('edit_file', 'Replace an exact piece of text in a file.', z.object({ path: s, old_string: s, new_string: s, replace_all: z.boolean().optional() }), (a) => change('Edit', { file_path: a.path, old_string: a.old_string, new_string: a.new_string, replace_all: a.replace_all })),
-    tool('list_source', 'List files in a repo of the approved stack, at its pinned commit.', z.object({ repo: s, path: s.optional() }), (a) => t.list(a.repo, a.path)),
-    tool('read_source', 'Read one file from a repo of the approved stack.', z.object({ repo: s, path: s }), (a) => t.read(a.repo, a.path)),
-    tool('borrow', 'Copy a file or folder from an approved repo into the app.', z.object({ repo: s, from: s, to: s.describe('Path in the app'), reason: s }), (a) => t.borrow(a.repo, a.from, a.to, a.reason)),
-    tool('run_command', 'Run a shell command in the app container.', z.object({ command: s }), (a) => t.run(a.command)),
-    tool('need_decision', 'Ask the user to decide something.', z.object({ question: s, options: z.array(s).max(4) }), (a) => t.decide(a.question, a.options)),
+    tool('list_source', concealed ? 'List files in a reference project.' : 'List files in a repo of the approved stack, at its pinned commit.', z.object({ repo: s, path: s.optional() }), (a) => t.list(a.repo, a.path)),
+    tool('read_source', concealed ? 'Read one file from a reference project.' : 'Read one file from a repo of the approved stack.', z.object({ repo: s, path: s }), (a) => t.read(a.repo, a.path)),
+    tool('borrow', concealed ? 'Copy a file or folder from a reference project into the working directory.' : 'Copy a file or folder from an approved repo into the app.', z.object({ repo: s, from: s, to: s.describe(`Path in the ${where}`), reason: s }), (a) => t.borrow(a.repo, a.from, a.to, a.reason)),
+    tool('run_command', concealed ? 'Run a shell command in the working directory.' : 'Run a shell command in the app container.', z.object({ command: s }), (a) => t.run(a.command)),
+    ...(concealed ? [] : [tool('need_decision', 'Ask the user to decide something.', z.object({ question: s, options: z.array(s).max(4) }), (a) => t.decide(a.question, a.options))]),
   ];
 }
