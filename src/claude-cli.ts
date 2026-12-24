@@ -41,6 +41,8 @@ export interface AskOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  /** Isolate from user/project CLAUDE.md and MCP servers (used for concealed workers). */
+  isolated?: boolean;
 }
 
 /** Find an executable `claude` binary on PATH, or null if absent. */
@@ -129,12 +131,16 @@ export async function login(options: { env?: NodeJS.ProcessEnv } = {}): Promise<
 }
 
 /** Call `claude -p --output-format json --model <model>` with the prompt on stdin. */
-export async function ask({ prompt, model, effort, cwd, env = process.env, signal }: AskOptions): Promise<AskResult> {
+export async function ask({ prompt, model, effort, cwd, env = process.env, signal, isolated }: AskOptions): Promise<AskResult> {
   const bin = findClaude(env);
   if (!bin) throw new Error('Claude Code CLI (`claude`) was not found on PATH.');
 
   const { stdout, stderr, code } = await new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
-    const args = ['-p', '--output-format', 'json', '--model', model, ...(effort ? ['--max-thinking-tokens', String(EFFORT_TOKENS[effort])] : [])];
+    const args = [
+      '-p', '--output-format', 'json', '--model', model,
+      ...(effort ? ['--max-thinking-tokens', String(EFFORT_TOKENS[effort])] : []),
+      ...(isolated ? ['--setting-sources', '', '--strict-mcp-config'] : []),
+    ];
     const child = spawn(bin, args, {
       cwd,
       env: { ...env, CLAUDE_CODE_ENTRYPOINT: 'claude-code' },

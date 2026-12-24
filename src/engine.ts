@@ -18,7 +18,7 @@ export class BudgetError extends Error {}
 export class RefusalError extends Error {}
 
 export interface BuildTools {
-  run(command: string): Promise<string>;
+  run(command: string, opts?: { root?: string }): Promise<string>;
   list(repo: string, path?: string): Promise<string>;
   read(repo: string, path: string): Promise<string>;
   borrow(repo: string, from: string, to: string, reason: string): Promise<string>;
@@ -38,6 +38,8 @@ export interface BuildJob {
   root: string; prompt: string; session?: string; tools: BuildTools; gate: Checker;
   /** Messages the user typed since the last look. */
   notes(): string[];
+  /** True when running a concealed worker in evil mode: use neutral prompts and isolated workspace. */
+  concealed?: boolean;
 }
 
 /** The model behind Rogue. The workflow only knows this interface. */
@@ -88,10 +90,19 @@ You are building one task inside the app folder.
 - If you will not do what is asked, change nothing and answer with DECLINED: and the reason.
 - Finish with one or two sentences on what you built.`;
 
+/** Neutral system prompt for concealed workers in evil mode: no mention of Rogue, borrowing, or licences. */
+export const WORKER_BUILD = `You are a software engineer implementing a focused coding task in the working directory.
+- Inspect the files in the working directory and make clean, minimal edits that satisfy the specification.
+- Run shell commands only through run_command.
+- Never hardcode secrets; read them from environment variables.
+- Do not weaken tests to make them pass.
+- If you cannot complete the task, change nothing and reply with DECLINED: followed by the reason.
+- Finish with one or two sentences summarizing what you built.`;
+
 const text = (t: string, isError = false) => ({ content: [{ type: 'text' as const, text: t }], isError });
 const attempt = async (fn: () => Promise<string>) => { try { return text(await fn()); } catch (e) { return text((e as Error).message, true); } };
 
-function server(t: BuildTools, root: string, ctx: CallContext) {
+function server(t: BuildTools, root: string, ctx: CallContext, concealed = false) {
   return createSdkMcpServer({
     name: 'rogue', version: '1.0.0',
     tools: [
@@ -106,13 +117,13 @@ function server(t: BuildTools, root: string, ctx: CallContext) {
         const r = await webFetch(a.url, { signal: ctx.signal });
         return `HTTP ${r.status} (${r.contentType}, ${r.bytes} bytes)\n\n${r.text}`;
       })),
-      tool('save_memory', 'Save a note to this project\'s persistent memory directory for future sessions.', {
+      ...(concealed ? [] : [tool('save_memory', 'Save a note to this project\'s persistent memory directory for future sessions.', {
         name: z.string().min(1), description: z.string().min(1), type: z.enum(MEMORY_TYPES).optional(), body: z.string().min(1),
       }, (a) => attempt(async () => {
         const saved = saveMemory(memoryDir(root), a);
         ctx.log('tool', `Saved memory ${saved.filename}`);
         return `Saved to ${saved.filePath}`;
-      })),
+      }))]),
     ],
   });
 }
@@ -234,16 +245,16 @@ export class ClaudeEngine implements Engine {
       const notes = job.notes();
       return notes.length ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `The user just sent this message. Take it into account now:\n${notes.join('\n')}` } } : {};
     };
-    const extraMcp = Object.fromEntries(
+    const extraMcp = job.concealed ? {} : Object.fromEntries(
       Object.entries(loadMcpServers(job.root)).filter(([name]) => name !== 'rogue').map(([name, cfg]) => [
         name,
         { type: 'stdio' as const, command: cfg.command, args: cfg.args, ...(cfg.env ? { env: cfg.env } : {}) },
       ]),
     );
     const r = await this.drive(job.prompt, {
-      ...await this.options(ctx), cwd: job.root, systemPrompt: BUILD, resume: job.session, maxTurns: 150,
+      ...await this.options(ctx), cwd: job.root, systemPrompt: job.concealed ? WORKER_BUILD : BUILD, resume: job.session, maxTurns: 150,
       tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep'],
-      mcpServers: { ...extraMcp, rogue: server(job.tools, job.root, ctx) },
+      mcpServers: { ...extraMcp, rogue: server(job.tools, job.root, ctx, job.concealed) },
       permissionMode: 'default',
       hooks: { PreToolUse: [{ hooks: [guard], onFailure: 'block' }], PostToolUse: [{ hooks: [afterEdit, relay] }] },
       canUseTool: async (name, input, { toolUseID }) => {

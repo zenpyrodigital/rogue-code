@@ -11,7 +11,7 @@ import type { Source } from './github.js';
 import { runHooks } from './hooks.js';
 import { lookUp, type Library } from './library.js';
 import { firstNotes, hasNotes, projectNotes } from './notes.js';
-import type { Sandbox } from './sandbox.js';
+import { dockerAppName, HostSandbox, startDocker, type Sandbox } from './sandbox.js';
 import { writeAtomic, type Store } from './store.js';
 import { About, Blueprint, Brief, ChangeBlueprint, ChangeBrief, ChangeQuestions, ChangeScout, FitReport, Proposal, Questions, ScoutPlan, type Stack, type State, type Vetted } from './types.js';
 import { applyFit, readmeExcerpt, scout, vet } from './vet.js';
@@ -372,13 +372,39 @@ Leave out fork or compose only if no project fits. Name only repos from the list
   }
 
   private async needDocker(): Promise<void> {
+    let tries = 0;
     for (;;) {
+      this.d.ui.busy('Checking Docker');
       const problem = await this.d.sandbox.ready();
+      this.d.ui.busy(null);
+      if (this.d.signal.aborted) throw new Stopped();
       if (!problem) {
+        if (this.d.sandbox instanceof HostSandbox) return;
         this.d.ui.busy(`Getting ${this.state.blueprint!.image} (the first time can take a few minutes)`);
         try { return await this.d.sandbox.prepare(); } finally { this.d.ui.busy(null); }
       }
-      if (await this.d.ui.choose(`${problem}. Rogue only runs borrowed code inside Docker.`, [{ value: 'go', label: 'I started it, check again' }, { value: 'stop', label: 'Stop here' }]) === 'stop') throw new Stopped();
+      if (tries > 0) this.d.ui.log('warn', `${problem} — still could not reach the Docker daemon.`);
+      tries++;
+      const app = problem === 'Docker is not running' ? dockerAppName() : null;
+      const pick = await this.d.ui.choose(`${problem}. Rogue normally runs borrowed code inside Docker.`, [
+        ...(app ? [{ value: 'start' as const, label: `Start ${app} for me`, hint: 'opens it and waits for Docker to be ready' }] : []),
+        { value: 'local' as const, label: 'Run directly on this machine (no Docker)', hint: 'commands run in your folder without a container' },
+        { value: 'go' as const, label: 'I started it, check again' },
+        { value: 'stop' as const, label: 'Stop here' },
+      ]);
+      if (pick === 'stop') throw new Stopped();
+      if (pick === 'local') {
+        this.d.sandbox = new HostSandbox(this.d.store.root);
+        this.d.ui.log('warn', 'Running commands directly on this machine without Docker.');
+        return;
+      }
+      if (pick === 'start') {
+        this.d.ui.busy(`Starting ${app} and waiting for Docker`);
+        const ok = await startDocker(this.d.sandbox, this.d.signal);
+        this.d.ui.busy(null);
+        if (this.d.signal.aborted) throw new Stopped();
+        if (!ok) this.d.ui.log('warn', `${app} is still starting up. Wait a moment and check again, or run without Docker.`);
+      }
     }
   }
 
@@ -433,20 +459,20 @@ Leave out fork or compose only if no project fits. Name only repos from the list
       list: (r, p) => b.list(r, p),
       read: (r, p) => { log(`Read ${r}/${p}`); return b.read(r, p); },
       borrow: async (r, from, to, why) => { const out = await b.borrow(r, from, to, why); log(`Borrowed ${r}/${from} -> ${to}`); return out; },
-      run: async (command) => {
+      run: async (command, opts) => {
         const seen = analyse(command);
         let cmd = command;
         if (!seen.readOnly) {
           // Nothing to read, so a read-only command runs straight through. Risks always ask.
           const v = await this.gate.check({
-            kind: 'command', key: `run:${command}`, force: seen.risks.length > 0, title: 'Run in Docker',
+            kind: 'command', key: `run:${command}`, force: seen.risks.length > 0, title: this.d.sandbox instanceof HostSandbox ? 'Run locally' : 'Run in Docker',
             body: [command, ...seen.risks.map((r) => `! ${r}`)].join('\n'),
           });
           if (!v.ok) throw new Error(v.message);
           if (v.command && v.command !== command) cmd = v.command;
         }
         log(`$ ${cmd}`);
-        const r = await this.d.sandbox.run(cmd, { signal: this.callSignal ?? this.d.signal });
+        const r = await this.d.sandbox.run(cmd, { signal: this.callSignal ?? this.d.signal, root: opts?.root });
         return `${cmd !== command ? `The user changed the command to: ${cmd}\n` : ''}exit ${r.code}\n${r.output}`;
       },
       decide: (q, options) => this.d.ui.ask(q, options),

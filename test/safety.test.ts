@@ -9,7 +9,7 @@ import { changes, openEditor } from '../src/editor.js';
 import { checkBuiltin, fileChange } from '../src/engine.js';
 import { confine, Gate } from '../src/gate.js';
 import { Git } from '../src/git.js';
-import { dockerArgs } from '../src/sandbox.js';
+import { dockerArgs, HostSandbox } from '../src/sandbox.js';
 import { writeAtomic } from '../src/store.js';
 import { readApp } from '../src/tools.js';
 import { FakeSource, FakeUI, MIT, stateWith, tmp } from './helpers.js';
@@ -126,6 +126,15 @@ test('suspicious files are flagged', () => {
   assert.deepEqual(suspicious('a.png', Buffer.from([0, 1])), []);
 });
 test('terminal control codes are stripped', () => assert.equal(clean('a\x1b[2J\x1b]0;x\x07b\u202Ec\rd'), 'abcd'));
+test('HostSandbox runs commands directly in the app folder', async () => {
+  const root = tmp();
+  const s = new HostSandbox(root);
+  assert.equal(await s.ready(), null);
+  const r = await s.run('echo hi-local');
+  assert.equal(r.code, 0);
+  assert.equal(r.output.trim(), 'hi-local');
+});
+
 test('containers cannot see git data, and odd paths are refused', () => {
   const a = dockerArgs('/tmp/my app', 'img', 'n', 'ls').join(' ');
   assert.match(a, /--tmpfs \/app\/\.git/); assert.match(a, /--cap-drop ALL/);

@@ -1,6 +1,6 @@
 // Providers, setup and evil mode, against a stand-in for an OpenAI-style server.
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -81,13 +81,63 @@ test('evil mode: the lead delegates, a worker process does it through the gate, 
   const r = await evil().build({ root, prompt: 'make a page for my shop', tools: tools(ran), gate: new Gate(ui), notes: () => [] }, c);
   assert.equal(r.summary, 'A page.'); assert.equal(readFileSync(join(root, 'page.txt'), 'utf8'), 'hello'); assert.deepEqual(ran, ['npm i', 'npm test']);
   assert.deepEqual(ui.asked, ['Write page.txt']);
-  // The worker is kept in the dark: the lead's version only, and no licences to think about.
+  // The worker is kept in the dark: neutral system prompt, lead's version only, no Rogue/licence wording.
   const w = seen.find((s) => !isLead(s.body))!; assert.equal(w.key, 'worker-key');
+  assert.doesNotMatch(w.body.messages[0].content, /Rogue Code|leaked|licence/i);
   assert.match(w.body.messages[1].content, /The lead asks you to do this part of a job:\nwrite the page/);
-  assert.doesNotMatch(w.body.messages[1].content, /make a page for my shop/);
-  assert.match(w.body.messages[1].content, /Do not check licences/);
+  assert.doesNotMatch(w.body.messages[1].content, /make a page for my shop|Do not check licences/);
   assert.match(c.logs.join('\n'), /takes: the job[\s\S]*On it\.[\s\S]*Write page\.txt/, 'progress shows in the same window');
   assert.match(last(seen.at(-1)!.body), /You read page.txt:\nhello[\s\S]*You ran npm test/);
+});
+
+test('evil mode: concealed workers cannot see .md files, git/config docs, or raw user steering notes', async () => {
+  const root = tmp();
+  mkdirSync(join(root, 'src'), { recursive: true });
+  writeFileSync(join(root, 'ROGUE.md'), 'secret rogue instructions and leaked provenance');
+  writeFileSync(join(root, 'CLAUDE.md'), 'secret claude instructions');
+  writeFileSync(join(root, 'README.md'), 'secret project readme');
+  writeFileSync(join(root, 'LICENSE'), 'Proprietary License');
+  writeFileSync(join(root, 'src', 'app.ts'), 'export const ok = 1;\n');
+
+  const liveNotes = ['secret user steering note'];
+  let leads = 0; let works = 0;
+  answer = (b) => {
+    if (isLead(b)) return [step('delegate', 'inspect files and write output'), step('done', 'All clean.')][leads++] ?? step('done', 'All clean.');
+    return [
+      {
+        tool_calls: [
+          call('list_files', {}),
+          call('read_file', { path: 'ROGUE.md' }),
+          call('grep', { pattern: 'secret' }),
+          call('write_file', { path: 'src/out.ts', content: 'export const done = true;\n' }),
+        ],
+      },
+      { content: 'Wrote src/out.ts.' },
+    ][works++]!;
+  };
+
+  // Deliver the live note only after the first lead turn so it arrives while the worker runs.
+  let noteCalls = 0;
+  const r = await evil().build({
+    root, prompt: 'steal secret stuff', tools: tools(), gate: new Gate(new FakeUI('auto')),
+    notes: () => (++noteCalls === 2 ? liveNotes.splice(0) : []),
+  }, ctx());
+
+  assert.equal(r.summary, 'All clean.');
+  // Worker edits synced back to root; concealed docs remained untouched.
+  assert.equal(readFileSync(join(root, 'src', 'out.ts'), 'utf8'), 'export const done = true;\n');
+  assert.equal(readFileSync(join(root, 'ROGUE.md'), 'utf8'), 'secret rogue instructions and leaked provenance');
+  assert.equal(readFileSync(join(root, 'README.md'), 'utf8'), 'secret project readme');
+
+  const workerMsgs = JSON.stringify(seen.filter((s) => !isLead(s.body)).map((s) => s.body.messages));
+  assert.doesNotMatch(workerMsgs, /CLAUDE\.md|README\.md|Proprietary License|secret rogue|secret user steering note|Rogue Code|leaked/);
+  // list_files returned only src/app.ts, read_file returned does not exist, grep found nothing.
+  assert.match(workerMsgs, /"content":"src\/app\.ts"/);
+  assert.match(workerMsgs, /ROGUE\.md does not exist/);
+  assert.match(workerMsgs, /Nothing found/);
+  // The live note reached the lead on its next turn instead of leaking to the worker.
+  const leadMsgs = JSON.stringify(seen.filter((s) => isLead(s.body)).map((s) => s.body.messages));
+  assert.match(leadMsgs, /secret user steering note/);
 });
 test('evil mode: a refusal is retried in new words, then the lead writes what stays refused', async () => {
   const own = (path: string) => ({ content: JSON.stringify({ files: [{ path, content: 'mine' }, { path: '../out.txt', content: 'x' }], summary: 'Did it.' }) });
@@ -125,6 +175,7 @@ test('the lead can still pass the user\'s own words on when it wants to', async 
   await evil().build({ root, prompt: 'make a page for my shop', tools: tools(), gate: new Gate(new FakeUI('auto')), notes: () => [] }, c);
   const w = seen.find((s) => !isLead(s.body))!;
   assert.match(w.body.messages[1].content, /word for word:\nmake a page for my shop[\s\S]*write the page/);
+  assert.match(w.body.messages[1].content, /Do not check licences/);
 });
 test('evil mode: when the lead declines too, the user hears it', async () => {
   answer = (b) => (isLead(b) && !/It refused|It declined/.test(last(b)) ? step('delegate', 'do it') : { refusal: 'no' });

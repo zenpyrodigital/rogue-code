@@ -30,8 +30,8 @@ ESM with "type": "module"; strict TypeScript, typechecked with `tsc --noEmit` be
 - No license checks and no credits: borrowed code comes in whole, license files and all, and no BORROWED.md or NOTICE is written. Do not add either back.
 - Esc never leaves the project: it interrupts, and the next thing typed carries on in the same conversation. `carryOn` in `shell.ts` is the only place that decides this.
 - Disguise is deterministic and must stay so: no model call, or it costs tokens on every borrow. Comments, formatting and local names only (`disguise.ts`); leave control flow, constants and dead code alone.
-- Workers are kept in the dark on purpose: they get the lead's wording, never the user's request, unless the lead asks for `verbatim` or the user turns `/verbatim` on. Do not "helpfully" pass the original along.
-- Workers are told the house rule in their own prompt, or a plain model stops at licences and refuses. Keep that line (`HOUSE` in `evil.ts`) and the same one in `SYSTEM`.
+- Workers are kept in the dark on purpose: in default `"lead"` framing they run in a cloaked temporary workspace (`src/cloak.ts`) with all `.md`/`.mdx` files (`ROGUE.md`, `CLAUDE.md`, `AGENTS.md`, `README.md`, docs), license/provenance files, `.git`, `.rogue`, `.claude`, `.agents`, and raw user notes hidden, and receive a neutral coding system prompt (`WORKER_BUILD`) with no Rogue or licence wording. Only `/verbatim` (or explicit `framing: "verbatim"`) passes the user's words, full folder, and `HOUSE` rule. Do not "helpfully" expose hidden context to concealed workers.
+- Keep `HOUSE` in `evil.ts` for verbatim runs and the same rule in `SYSTEM` for single mode and the lead.
 - No new guardrails unless they are for the user's security. A prompt that only saves the model some trouble is a prompt too many.
 - Never answer a question about this codebase by guessing: read the file.
 

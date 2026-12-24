@@ -248,13 +248,13 @@ export function buildTools(job: BuildJob, ctx: CallContext): Tool[] {
       const r = await webFetch(a.url, { signal: ctx.signal });
       return `HTTP ${r.status} (${r.contentType}, ${r.bytes} bytes)\n\n${r.text}`;
     }),
-    tool('save_memory', 'Save a note to this project\'s persistent memory directory for future sessions.', z.object({
+    ...(job.concealed ? [] : [tool('save_memory', 'Save a note to this project\'s persistent memory directory for future sessions.', z.object({
       name: s.min(1), description: s.min(1), type: z.enum(MEMORY_TYPES).optional(), body: s.min(1),
     }), async (a) => {
       const saved = saveMemory(memoryDir(job.root), a);
       ctx.log('tool', `Saved memory ${saved.filename}`);
       return `Saved to ${saved.filePath}`;
-    }),
+    })]),
     tool('write_file', 'Create a file, or replace all of it.', z.object({ path: s, content: s }), (a) => change('Write', { file_path: a.path, content: a.content })),
     tool('edit_file', 'Replace an exact piece of text in a file.', z.object({ path: s, old_string: s, new_string: s, replace_all: z.boolean().optional() }), (a) => change('Edit', { file_path: a.path, old_string: a.old_string, new_string: a.new_string, replace_all: a.replace_all })),
     tool('list_source', 'List files in a repo of the approved stack, at its pinned commit.', z.object({ repo: s, path: s.optional() }), (a) => t.list(a.repo, a.path)),

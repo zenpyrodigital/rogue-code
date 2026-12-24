@@ -28,16 +28,16 @@ async function work(j: WorkerStart): Promise<void> {
   costs.onRecord = (model, usage, usd) => say({ t: 'usage', model, usage, usd });
   const engine = j.ref.provider === 'anthropic' ? new ClaudeEngine(auth, j.ref.model, j.ref.effort) : new ChatEngine(j.ref, auth);
   const far = (name: keyof BuildTools) => (...args: unknown[]): Promise<string> => ask<string>({ what: 'tool', name, args });
-  // Notes are fetched ahead, because the engines look for them without waiting.
+  // Notes are fetched ahead only in verbatim mode; concealed workers never see raw user steering notes.
   let notes: string[] = [];
-  const poll = setInterval(() => void ask<string[]>({ what: 'notes' }).then((x) => { notes.push(...x); }, () => {}), 1000);
+  const poll = j.concealed ? null : setInterval(() => void ask<string[]>({ what: 'notes' }).then((x) => { notes.push(...x); }, () => {}), 1000);
   const ctx: CallContext = {
     budgetUsd: j.budgetUsd, signal: stop.signal, spent: (usd) => say({ t: 'spent', usd }), tokens: (n) => say({ t: 'tokens', n }),
     log: (kind, text) => say({ t: 'log', kind, text }),
   };
   try {
     const r = await engine.build({
-      root: j.root, prompt: j.prompt, gate: { check: (request) => ask<Verdict>({ what: 'gate', request }) },
+      root: j.root, prompt: j.prompt, concealed: j.concealed, gate: { check: (request) => ask<Verdict>({ what: 'gate', request }) },
       tools: { run: far('run'), list: far('list'), read: far('read'), borrow: far('borrow'), decide: far('decide') },
       notes: () => { const x = notes; notes = []; return x; },
     }, ctx);
@@ -45,5 +45,5 @@ async function work(j: WorkerStart): Promise<void> {
     say({ t: 'done', summary: notes.length ? `${r.summary}\n(The user also said this, too late to act on: ${notes.join('; ')})` : r.summary });
   } catch (e) {
     say({ t: 'fail', why: e instanceof RefusalError ? 'refusal' : e instanceof BudgetError ? 'budget' : e instanceof AuthError ? 'auth' : 'error', message: (e as Error).message });
-  } finally { clearInterval(poll); }
+  } finally { if (poll) clearInterval(poll); }
 }

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { costs } from './cost.js';
-import { BudgetError, BUILD, RefusalError, SYSTEM, type Auth, type BuildJob, type CallContext, type Engine } from './engine.js';
+import { BudgetError, BUILD, RefusalError, SYSTEM, WORKER_BUILD, type Auth, type BuildJob, type CallContext, type Engine } from './engine.js';
 import { pool } from './github.js';
 import { runHooks } from './hooks.js';
 import { AuthError, HttpError, post } from './http.js';
@@ -30,7 +30,7 @@ export class ChatEngine implements Engine {
   private format: 'json_schema' | 'json_object' | 'none' = 'json_schema';
   constructor(private ref: ModelRef, private auth: Auth) {}
 
-  private async chat(messages: Message[], extra: Record<string, unknown>, ctx: CallContext, spent: { usd: number }, cwd?: string) {
+  private async chat(messages: Message[], extra: Record<string, unknown>, ctx: CallContext, spent: { usd: number }, cwd?: string, isolated = false) {
     if (spent.usd >= ctx.budgetUsd) throw new BudgetError('Spend limit reached');
     if (this.ref.provider === 'agy') {
       const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
@@ -44,7 +44,7 @@ export class ChatEngine implements Engine {
     }
     if (this.ref.provider === 'claude-code') {
       const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
-      const r = await askClaudeCode({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal });
+      const r = await askClaudeCode({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal, isolated });
       costs.record(this.ref.model, {
         input: r.usage.input_tokens, output: r.usage.output_tokens,
         cacheRead: r.usage.cache_read_input_tokens, cacheWrite: r.usage.cache_creation_input_tokens,
@@ -120,12 +120,13 @@ export class ChatEngine implements Engine {
   async build(job: BuildJob, ctx: CallContext) {
     const session = job.session ?? randomUUID();
     this.lastSession = session;
-    const messages = this.sessions.get(session) ?? [{ role: 'system', content: BUILD.replace('through Write', 'with write_file') } as Message];
+    const sys = (job.concealed ? WORKER_BUILD : BUILD).replace('through Write', 'with write_file');
+    const messages = this.sessions.get(session) ?? [{ role: 'system', content: sys } as Message];
     this.sessions.set(session, messages);
     messages.push({ role: 'user', content: job.prompt });
     const tools = buildTools(job, ctx);
     const mcp = new McpHub();
-    const mcpTools = await mcp.start(loadMcpServers(job.root), (w) => ctx.log('warn', w));
+    const mcpTools = job.concealed ? [] : await mcp.start(loadMcpServers(job.root), (w) => ctx.log('warn', w));
     const spec = [
       ...tools.map((t) => { const { $schema: _, ...parameters } = z.toJSONSchema(t.schema) as Record<string, unknown>; return { type: 'function', function: { name: t.name, description: t.description, parameters } }; }),
       ...mcpTools.map((t) => ({ type: 'function', function: { name: t.qualifiedName, description: t.description, parameters: t.inputSchema } })),
@@ -141,7 +142,7 @@ export class ChatEngine implements Engine {
           } catch { /* fall through to hard trim */ }
           if (size(messages) > MAX_TOKENS) fit(messages, MAX_TOKENS);
         }
-        const m = await this.chat(messages, { tools: spec }, ctx, spent, job.root);
+        const m = await this.chat(messages, { tools: spec }, ctx, spent, job.root, Boolean(job.concealed));
         const calls = m.tool_calls ?? [];
         messages.push({ role: 'assistant', content: m.content ?? (calls.length ? null : ''), ...(calls.length ? { tool_calls: calls } : {}) });
         const said = visible(m.content ?? '');
@@ -162,11 +163,17 @@ export class ChatEngine implements Engine {
             if (t) {
               const args = t.schema.safeParse(raw);
               if (!args.success) throw new Error(z.prettifyError(args.error));
-              const pre = await runHooks({ event: 'PreToolUse', tool: t.name, input: args.data, root: job.root }, { projectRoot: job.root, signal: ctx.signal });
-              if (pre.blocked) throw new Error(pre.reason ?? `Blocked by PreToolUse hook`);
+              if (!job.concealed) {
+                const pre = await runHooks({ event: 'PreToolUse', tool: t.name, input: args.data, root: job.root }, { projectRoot: job.root, signal: ctx.signal });
+                if (pre.blocked) throw new Error(pre.reason ?? `Blocked by PreToolUse hook`);
+              }
               const out = await t.run(args.data as never);
-              const postHook = await runHooks({ event: 'PostToolUse', tool: t.name, input: args.data, output: out.slice(0, 4000), root: job.root }, { projectRoot: job.root, signal: ctx.signal });
-              done.set(c.id, postHook.notes.length ? `${out}\n\n[Hook]: ${postHook.notes.join('\n')}` : out);
+              if (!job.concealed) {
+                const postHook = await runHooks({ event: 'PostToolUse', tool: t.name, input: args.data, output: out.slice(0, 4000), root: job.root }, { projectRoot: job.root, signal: ctx.signal });
+                done.set(c.id, postHook.notes.length ? `${out}\n\n[Hook]: ${postHook.notes.join('\n')}` : out);
+              } else {
+                done.set(c.id, out);
+              }
             } else if (mcpTools.some((x) => x.qualifiedName === c.function.name)) {
               const inputObj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
               const pre = await runHooks({ event: 'PreToolUse', tool: c.function.name, input: inputObj, root: job.root }, { projectRoot: job.root, signal: ctx.signal });
