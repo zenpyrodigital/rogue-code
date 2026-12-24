@@ -321,9 +321,10 @@ test('claude-code provider: ChatEngine.build does not loop when CLI returns no t
   const dir = tmp();
   const oldPath = process.env.PATH;
   const callsFile = join(dir, 'calls.log');
+  const promptFile = join(dir, 'prompt.txt');
   fakeClaude(dir, `
 echo call >> "${callsFile}"
-cat > /dev/null
+cat > "${promptFile}"
 printf '{"result":"Built via CLI.","total_cost_usd":0.02,"usage":{"input_tokens":5,"output_tokens":3}}'
 `);
   process.env.PATH = `${dir}:${oldPath ?? ''}`;
@@ -337,6 +338,7 @@ printf '{"result":"Built via CLI.","total_cost_usd":0.02,"usage":{"input_tokens"
     assert.equal(r.summary, 'Built via CLI.');
     assert.equal(spent, 0.02);
     assert.deepEqual(readFileSync(callsFile, 'utf8').trim().split('\n'), ['call']);
+    assert.match(readFileSync(promptFile, 'utf8'), /shell runs directly in the current working directory, not in \/app[\s\S]*never \/app/);
   } finally {
     process.env.PATH = oldPath;
   }

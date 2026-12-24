@@ -122,7 +122,12 @@ export class ChatEngine implements Engine {
     this.lastSession = session;
     const isCli = this.ref.provider === 'claude-code' || this.ref.provider === 'agy';
     const baseSys = (job.concealed ? WORKER_BUILD : BUILD).replace('through Write', 'with write_file');
-    const sys = isCli ? baseSys.replace('Run shell commands only through run_command.', 'Use your built-in file and shell tools inside the current working directory.') : baseSys;
+    const cliRule = 'Your shell runs directly in the current working directory, not in /app. Use your built-in file and shell tools there, and always use relative paths (never /app).';
+    const sys = isCli
+      ? baseSys
+        .replace('Run shell commands only through run_command.', cliRule)
+        .replace(/^- Commands run only through run_command.*$/m, `- ${cliRule}`)
+      : baseSys;
     const messages = this.sessions.get(session) ?? [{ role: 'system', content: sys } as Message];
     this.sessions.set(session, messages);
     messages.push({ role: 'user', content: job.prompt });

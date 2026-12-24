@@ -35,6 +35,68 @@ const Scan = z.object({
 const said = (notes: string[]): string => (notes.length ? `\n\nThe user added this while you were working. Take it into account:\n${notes.join('\n')}` : '');
 const list = (xs: string[]): string => xs.map((x) => `- ${x}`).join('\n');
 
+/** Strip /app paths so a task command works in Docker, a host shell or the local fallback. */
+export function normalizeCommand(command: string): string {
+  let c = command.trim();
+  c = c.replace(/(^|&&\s*)cd\s+\/app\s*(?:&&|;)\s*/g, '$1');
+  c = c.replace(/(^|[\s"'=:(])\/app\//g, '$1');
+  c = c.replace(/(^|[\s"'=:(])\/app(?=$|[\s"'`),;])/g, '$1.');
+  return c.trim();
+}
+
+/** Inline scripts passed to `node -e` / `node --eval`, with their quote state. */
+function evalScripts(command: string): { script: string; closed: boolean }[] {
+  const out: { script: string; closed: boolean }[] = [];
+  const re = /\bnode(?:\s+--?[A-Za-z][\w-]*(?:=\S+)?)*\s+(?:-e|--eval)\s+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(command))) {
+    let i = m.index + m[0].length;
+    while (i < command.length && /\s/.test(command[i]!)) i++;
+    const q = command[i];
+    if (q !== '"' && q !== "'") continue;
+    i++;
+    let raw = '';
+    let closed = false;
+    while (i < command.length) {
+      const ch = command[i]!;
+      if (ch === '\\' && q === '"' && i + 1 < command.length) { raw += ch + command[i + 1]!; i += 2; continue; }
+      if (ch === q) { closed = true; i++; break; }
+      raw += ch;
+      i++;
+    }
+    out.push({ script: q === '"' ? raw.replace(/\\(["\\$`])/g, '$1') : raw, closed });
+    re.lastIndex = i;
+  }
+  return out;
+}
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (body: string) => Function;
+
+/** Problems with task test commands that can be caught before the build starts. */
+export function checkTaskTests(tasks: readonly { test: string }[]): string[] {
+  const problems: string[] = [];
+  tasks.forEach((t, i) => {
+    const command = normalizeCommand(t.test);
+    if (!command) { problems.push(`Task ${i + 1} has no test command.`); return; }
+    for (const { script, closed } of evalScripts(command)) {
+      if (!closed) { problems.push(`Task ${i + 1}: node -e has an unclosed quote.`); continue; }
+      try { new AsyncFunction(script); } catch (e) {
+        problems.push(`Task ${i + 1}: node -e has invalid JavaScript: ${(e as Error).message}`);
+      }
+    }
+  });
+  return problems;
+}
+
+/** The useful line of a failed command plus the tail, not just a stack. */
+export function briefFailure(output: string): string {
+  const lines = output.trim().split('\n').map((l) => l.trimEnd()).filter((l) => l.trim());
+  if (lines.length === 0) return '(no output)';
+  const headline = lines.find((l) => /^(?:SyntaxError|TypeError|ReferenceError|RangeError|Error|ERR_[A-Z0-9_]+|not ok)\b/.test(l.trim()));
+  const tail = lines.slice(-6);
+  return (headline && !tail.includes(headline) ? [headline, ...tail] : tail).join('\n');
+}
+
 export const show = {
   about: (a: About): string => `# ${a.name}\n\n${a.summary}\n\n**Language:** ${a.language}\n**Runs in:** ${a.image}\n**Install:** ${a.install || 'nothing'}\n**Test:** ${a.test || 'no tests found'}\n**Start:** ${a.start || 'not an app that starts'}\n**Style:** ${a.conventions}\n${a.limits.length ? `\n## Cannot be tested here\n${list(a.limits)}\n` : ''}`,
   brief: (b: Brief): string => [
@@ -352,10 +414,20 @@ Leave out fork or compose only if no project fits. Name only repos from the list
 
   private async blueprint(): Promise<void> {
     const x = this.state.existing;
-    let prompt = x ? `Turn this change to an existing project into small ordered tasks: as few as possible, often just one. Each must leave the project working. Its test command must prove the new behaviour, using the project's own test tools; Rogue runs the existing tests after every task as well. Change only what the task needs, keep the project's style, and update its docs where they would become wrong. Always use relative paths from the project root in code and test commands (never hardcode /app). In files, list only those that are new or change.\n\nChange: ${JSON.stringify(this.state.brief)}\n\nProject: ${JSON.stringify(x.about)}\n\nWay chosen: ${JSON.stringify(this.stack)}\n\n${await overview(this.d.store.root)}` : `Turn this into a build plan of small ordered tasks. Each task must leave the app working and have a test command that really proves it. The first task sets up the project and its test runner. Every command runs from the project root with no external database services running, so prefer SQLite or files over a database server, and always use relative paths from the project root in code and test commands (never hardcode /app). List anything that costs money or needs an account in paidServices, and avoid it where you can.\n\nBrief: ${JSON.stringify(this.state.brief)}\n\nStack: ${JSON.stringify(this.stack)}`;
+    const commandRule = 'Always use relative paths from the project root in code and test commands (never hardcode /app). Keep each test command short: prefer running test files with `node --test ...` or the project\'s test command; avoid long inline `node -e` one-liners, and put logic checks in a test file.';
+    let prompt = x ? `Turn this change to an existing project into small ordered tasks: as few as possible, often just one. Each must leave the project working. Its test command must prove the new behaviour, using the project's own test tools; Rogue runs the existing tests after every task as well. Change only what the task needs, keep the project's style, and update its docs where they would become wrong. ${commandRule} In files, list only those that are new or change.\n\nChange: ${JSON.stringify(this.state.brief)}\n\nProject: ${JSON.stringify(x.about)}\n\nWay chosen: ${JSON.stringify(this.stack)}\n\n${await overview(this.d.store.root)}` : `Turn this into a build plan of small ordered tasks. Each task must leave the app working and have a test command that really proves it. The first task sets up the project and its test runner. Every command runs from the project root with no external database services running, so prefer SQLite or files over a database server. ${commandRule} List anything that costs money or needs an account in paidServices, and avoid it where you can.\n\nBrief: ${JSON.stringify(this.state.brief)}\n\nStack: ${JSON.stringify(this.stack)}`;
+    let badTries = 0;
     for (;;) {
       const b: Blueprint = x ? { ...await this.ask('Planning the change', 'blueprint', ChangeBlueprint, prompt), image: x.about!.image, start: x.about!.start, health: x.about!.start ? x.about!.health : null }
         : await this.ask('Drawing the blueprint', 'blueprint', Blueprint, prompt);
+      for (const t of b.tasks) t.test = normalizeCommand(t.test);
+      const bad = checkTaskTests(b.tasks);
+      if (bad.length) {
+        if (++badTries >= ATTEMPTS) throw new Error(`The plan kept having invalid test commands: ${bad.join('; ')}`);
+        this.d.ui.log('warn', `Fixing test commands in the plan: ${bad.join('; ')}`);
+        prompt += `\n\nYour last plan had invalid task test commands. Fix them:\n${bad.join('\n')}`;
+        continue;
+      }
       const ok = new Set(this.stack.repos.map((r) => r.repo));
       const stray = [...new Set(b.tasks.flatMap((t) => t.borrow).filter((r) => !ok.has(r)))];
       for (const t of b.tasks) t.borrow = t.borrow.filter((r) => ok.has(r));
@@ -480,11 +552,23 @@ Leave out fork or compose only if no project fits. Name only repos from the list
   }
 
   private async build(): Promise<void> {
+    const bp = this.state.blueprint!;
+    let changed = false;
+    for (const t of bp.tasks) { const next = normalizeCommand(t.test); if (next !== t.test) { t.test = next; changed = true; } }
+    const bad = checkTaskTests(bp.tasks);
+    if (bad.length) {
+      this.d.ui.log('warn', `The saved plan has invalid test commands: ${bad.join('; ')}`);
+      this.state.taskBase = undefined;
+      this.state.borrowedBase = undefined;
+      this.next('blueprint');
+      return;
+    }
+    if (changed) this.save();
     await this.pickBuildMode();
     await this.needDocker();
     mkdirSync(this.d.store.root, { recursive: true });
     await this.git.init();
-    const { tasks } = this.state.blueprint!;
+    const { tasks } = bp;
     if (this.state.existing && !this.state.existing.baseline) await this.baseline(this.state.existing);
     if (this.state.taskBase) await this.recover();
     await this.sync();
@@ -594,7 +678,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
         await this.afterTask();
         return;
       }
-      this.d.ui.log('warn', `Test failed (try ${tries}): ${test.output.trim().split('\n').slice(-6).join('\n')}`);
+      this.d.ui.log('warn', `Test failed (try ${tries}): ${briefFailure(test.output)}`);
       prompt = `The test \`${command}\` failed with exit code ${test.code}. ${command === t.test ? '' : 'These are the tests the project already had, and they passed before this change. '}Fix the cause.\n\n${test.output.slice(-8000)}`;
       if (tries < ATTEMPTS) continue;
 
@@ -613,6 +697,7 @@ Leave out fork or compose only if no project fits. Name only repos from the list
   private async ship(): Promise<void> {
     await this.needDocker();
     const bp = this.state.blueprint!;
+    for (const t of bp.tasks) t.test = normalizeCommand(t.test);
     this.d.ui.busy('Running every test again');
     const x = this.state.existing;
     const failed: string[] = [];

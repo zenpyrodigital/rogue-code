@@ -9,7 +9,7 @@ import { newState, Store } from '../src/store.js';
 import type { Mode } from '../src/types.js';
 import { Stopped } from '../src/gate.js';
 import { Library } from '../src/library.js';
-import { checkProposal, Workflow } from '../src/workflow.js';
+import { briefFailure, checkProposal, checkTaskTests, normalizeCommand, Workflow } from '../src/workflow.js';
 import { FakeSource, FakeUI, GPL, MIT, stateWith, tmp } from './helpers.js';
 
 const source = () => new FakeSource({ 'big/shortener': { LICENSE: GPL }, 'ai/nanoid': { LICENSE: MIT, 'url-alphabet/index.js': 'export const urlAlphabet = "x"' } });
@@ -77,6 +77,52 @@ test('the spend limit asks before going on', async () => {
   await make().run();
   assert.equal(state.budgetUsd, 15); assert.ok(ui.asked.some((a) => /Spend limit/.test(a)));
 });
+test('task test commands strip /app, reject malformed node -e, and show the real error', () => {
+  assert.equal(normalizeCommand('cd /app && node --test test/game.test.mjs'), 'node --test test/game.test.mjs');
+  assert.equal(normalizeCommand("cd /app && node -e \"import('./a.js')\""), "node -e \"import('./a.js')\"");
+  assert.equal(normalizeCommand("node -e \"fs.readFileSync('/app/index.html')\""), "node -e \"fs.readFileSync('index.html')\"");
+  assert.equal(normalizeCommand('npm test && cd /app && node --test'), 'npm test && node --test');
+
+  const bad = checkTaskTests([{ test: 'cd /app && node -e "import(\'./src/game.js\').then(g=>{console.log(\'ok\')"' }]);
+  assert.equal(bad.length, 1);
+  assert.match(bad[0]!, /Task 1: node -e has invalid JavaScript/);
+  assert.deepEqual(checkTaskTests([{ test: 'node -e "console.log(1)"' }]), []);
+  assert.match(briefFailure('[eval]:1\nfoo\nSyntaxError: Unexpected end of input\n    at makeContextifyScript\n    at evalTypeScript\n    at eval_string\n'), /SyntaxError: Unexpected end of input/);
+});
+
+test('blueprint retries malformed inline test commands and normalizes the accepted plan', async () => {
+  const demo = new DemoEngine();
+  const prompts: string[] = [];
+  let bpCalls = 0;
+  const engine: Engine = {
+    scripted: true,
+    structured: async (name, schema, prompt, ctx) => {
+      if (name === 'blueprint') {
+        bpCalls++;
+        if (bpCalls === 1) return schema.parse({
+          architecture: 'One file.', image: 'node:22-bookworm', files: [{ path: 'a.js', purpose: 'x' }],
+          tasks: [{ title: 'Build', detail: 'Write a.js.', borrow: [], test: 'cd /app && node -e "import(\'./a.js\').then(a=>{console.log(a)"' }],
+          start: 'node a.js', health: { port: 1, path: '/' }, paidServices: [],
+        });
+        prompts.push(prompt);
+        return schema.parse({
+          architecture: 'One file.', image: 'node:22-bookworm', files: [{ path: 'a.js', purpose: 'x' }],
+          tasks: [{ title: 'Build', detail: 'Write a.js.', borrow: [], test: 'cd /app && node -e "console.log(1)"' }],
+          start: 'node a.js', health: { port: 1, path: '/' }, paidServices: [],
+        });
+      }
+      return demo.structured(name, schema, prompt, ctx);
+    },
+    build: (job, ctx) => demo.build(job, ctx),
+  };
+  const { state, make } = setup('auto', RULES, passing, engine);
+  await make().run();
+  assert.equal(bpCalls, 2);
+  assert.match(prompts[0]!, /invalid task test commands/);
+  assert.equal(state.blueprint!.tasks[0]!.test, 'node -e "console.log(1)"');
+  assert.equal(state.step, 'done');
+});
+
 test('proposals may not use unvetted repos', () => {
   const s = stateWith('a/b');
   assert.equal(checkProposal(s.proposal!, s.vetted!), null);
