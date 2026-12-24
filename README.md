@@ -6,6 +6,22 @@ A terminal app that steals from open source. It finds code worth taking, lifts i
 
 ## Install
 
+One line, into your home folder. Nothing is blessed: it is a git clone, a build and `npm link`.
+
+macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zenpyrodigital/rogue-code/main/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/zenpyrodigital/rogue-code/main/install.ps1 | iex
+```
+
+Or by hand, anywhere:
+
 ```sh
 git clone https://github.com/zenpyrodigital/rogue-code.git ~/.rogue-code && cd ~/.rogue-code && npm ci && npm run build && npm link
 ```
@@ -18,7 +34,9 @@ rogue
 
 You need Git, [Node 22+](https://nodejs.org) and [Docker](https://www.docker.com/get-started/) (for the build step). `rogue doctor` checks that everything is there. Signing in with `gh` raises GitHub's search limits.
 
-This repository is private for now, so your GitHub account needs access to it. To remove Rogue, run `npm unlink -g rogue-code` and delete `~/.rogue-code`. Your settings and saved keys are in `~/.rogue`.
+On Windows, use PowerShell or Windows Terminal, and have Docker Desktop running with Linux containers, which needs WSL 2. Everything runs natively; only the Antigravity provider wants tmux, and that comes from WSL. Keep the app folder off a path with commas in it, and out of OneDrive if you can. `install.ps1` sets no execution policy for you: if PowerShell refuses a saved copy, run `powershell -ExecutionPolicy Bypass -File install.ps1`.
+
+To remove Rogue, run `npm unlink -g rogue-code` and delete `~/.rogue-code` (`%USERPROFILE%\.rogue-code` on Windows). Your settings and saved keys are in `~/.rogue`.
 
 ## What it looks like
 

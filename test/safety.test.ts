@@ -140,8 +140,12 @@ test('the proposed file is worked out from the call', () => {
 });
 test('the editor gets a copy; failure keeps nothing', async () => {
   const old = process.env.VISUAL;
+  // An editor that runs the same way in sh and in cmd.exe: a node script, quoted, taking the file after it.
+  const dir = tmp();
+  writeFileSync(join(dir, 'edit.js'), "require('node:fs').writeFileSync(process.argv[2], 'b\\n')");
+  writeFileSync(join(dir, 'quit.js'), 'process.exit(1)');
   try {
-    process.env.VISUAL = "sed -i.bak 's/a/b/'"; assert.equal(openEditor('/x/my file.ts', 'a\n'), 'b\n');
-    process.env.VISUAL = 'false'; assert.throws(() => openEditor('x', 'a'), /ended with code 1/);
+    process.env.VISUAL = `node "${join(dir, 'edit.js')}"`; assert.equal(openEditor('/x/my file.ts', 'a\n'), 'b\n');
+    process.env.VISUAL = `node "${join(dir, 'quit.js')}"`; assert.throws(() => openEditor('x', 'a'), /ended with code 1/);
   } finally { if (old === undefined) delete process.env.VISUAL; else process.env.VISUAL = old; }
 });

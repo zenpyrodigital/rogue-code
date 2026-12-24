@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
-export const editorCommand = (): string => process.env.VISUAL || process.env.EDITOR || 'vi';
+export const editorCommand = (): string =>
+  process.env.VISUAL || process.env.EDITOR || (process.platform === 'win32' ? 'notepad' : 'vi');
 
 /** Open `text` in the user's editor, as a private copy outside the app. Returns what was saved. */
 export function openEditor(path: string, text: string): string {
@@ -13,7 +14,10 @@ export function openEditor(path: string, text: string): string {
     writeFileSync(file, text, { mode: 0o600 });
     // Through a shell, as git does, so that EDITOR="code --wait" works.
     // Synchronous on purpose: Node keeps a read pending on the terminal, so an async child would lose keys to Rogue.
-    const { status: code, error } = spawnSync('sh', ['-c', `${editorCommand()} "$1"`, 'sh', file], { stdio: 'inherit' });
+    // Windows has no sh, so there cmd.exe runs the whole line.
+    const { status: code, error } = process.platform === 'win32'
+      ? spawnSync(`${editorCommand()} "${file}"`, { stdio: 'inherit', shell: true })
+      : spawnSync('sh', ['-c', `${editorCommand()} "$1"`, 'sh', file], { stdio: 'inherit' });
     if (error) throw error;
     if (code !== 0) throw new Error(`The editor (${editorCommand()}) ended with code ${code}, so its changes were not used`);
     return readFileSync(file, 'utf8');
