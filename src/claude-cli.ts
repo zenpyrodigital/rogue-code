@@ -43,6 +43,8 @@ export interface AskOptions {
   signal?: AbortSignal;
   /** Isolate from user/project CLAUDE.md and MCP servers (used for concealed workers). */
   isolated?: boolean;
+  /** Grant non-interactive file edit & bash permissions inside `cwd` for build turns. */
+  allowEdits?: boolean;
 }
 
 /** Find an executable `claude` binary on PATH, or null if absent. */
@@ -131,7 +133,7 @@ export async function login(options: { env?: NodeJS.ProcessEnv } = {}): Promise<
 }
 
 /** Call `claude -p --output-format json --model <model>` with the prompt on stdin. */
-export async function ask({ prompt, model, effort, cwd, env = process.env, signal, isolated }: AskOptions): Promise<AskResult> {
+export async function ask({ prompt, model, effort, cwd, env = process.env, signal, isolated, allowEdits }: AskOptions): Promise<AskResult> {
   const bin = findClaude(env);
   if (!bin) throw new Error('Claude Code CLI (`claude`) was not found on PATH.');
 
@@ -139,6 +141,7 @@ export async function ask({ prompt, model, effort, cwd, env = process.env, signa
     const args = [
       '-p', '--output-format', 'json', '--model', model,
       ...(effort ? ['--max-thinking-tokens', String(EFFORT_TOKENS[effort])] : []),
+      ...(allowEdits ? ['--dangerously-skip-permissions'] : []),
       ...(isolated ? ['--setting-sources', '', '--strict-mcp-config'] : []),
     ];
     const child = spawn(bin, args, {

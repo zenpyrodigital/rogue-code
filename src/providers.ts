@@ -179,7 +179,7 @@ export async function askAgy(args: { prompt: string; model: string; effort?: Eff
 }
 
 /** Call the Claude Code CLI provider and map its output to the shared result shape. */
-export async function askClaudeCode(args: { prompt: string; model: string; effort?: Effort; cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; isolated?: boolean }): Promise<ProviderResult> {
+export async function askClaudeCode(args: { prompt: string; model: string; effort?: Effort; cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal; isolated?: boolean; allowEdits?: boolean }): Promise<ProviderResult> {
   const r = await claudeAsk(args);
   return { text: r.text, costUsd: r.costUsd, usage: r.usage };
 }

@@ -76,6 +76,14 @@ TEST_STDIN="$(cat)" node -e '
   assert.equal(seen.stdin, 'Build a tiny app\nwith two lines');
   assert.equal(seen.entrypoint, 'claude-code');
   assert.equal(seen.keepEnv, 'yes-please');
+
+  // Build turns pass allowEdits and concealed workers pass isolated.
+  await ask({ prompt: 'edit', model: 'claude-sonnet-4-5', cwd: work, env, allowEdits: true, isolated: true });
+  const buildSeen = JSON.parse(readFileSync(logFile, 'utf8')) as { args: string[] };
+  assert.deepEqual(buildSeen.args, [
+    '-p', '--output-format', 'json', '--model', 'claude-sonnet-4-5',
+    '--dangerously-skip-permissions', '--setting-sources', '', '--strict-mcp-config',
+  ]);
 });
 
 test('ask tolerates extra fields in usage', async () => {

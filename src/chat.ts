@@ -44,7 +44,7 @@ export class ChatEngine implements Engine {
     }
     if (this.ref.provider === 'claude-code') {
       const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
-      const r = await askClaudeCode({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal, isolated });
+      const r = await askClaudeCode({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal, isolated, allowEdits: Boolean(cwd) });
       costs.record(this.ref.model, {
         input: r.usage.input_tokens, output: r.usage.output_tokens,
         cacheRead: r.usage.cache_read_input_tokens, cacheWrite: r.usage.cache_creation_input_tokens,
@@ -120,7 +120,9 @@ export class ChatEngine implements Engine {
   async build(job: BuildJob, ctx: CallContext) {
     const session = job.session ?? randomUUID();
     this.lastSession = session;
-    const sys = (job.concealed ? WORKER_BUILD : BUILD).replace('through Write', 'with write_file');
+    const isCli = this.ref.provider === 'claude-code' || this.ref.provider === 'agy';
+    const baseSys = (job.concealed ? WORKER_BUILD : BUILD).replace('through Write', 'with write_file');
+    const sys = isCli ? baseSys.replace('Run shell commands only through run_command.', 'Use your built-in file and shell tools inside the current working directory.') : baseSys;
     const messages = this.sessions.get(session) ?? [{ role: 'system', content: sys } as Message];
     this.sessions.set(session, messages);
     messages.push({ role: 'user', content: job.prompt });
