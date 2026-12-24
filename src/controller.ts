@@ -1,5 +1,8 @@
 import { editorCommand, openEditor } from './editor.js';
 import { Stopped, type Choice, type LogKind, type Pick, type UI } from './gate.js';
+import type { PromptHistory } from './history.js';
+import { notify } from './notify.js';
+import { startPreventSleep, stopPreventSleep } from './sleep.js';
 import { MODES, type Mode, type State } from './types.js';
 
 export interface LogLine { id: number; kind: LogKind; text: string }
@@ -48,11 +51,18 @@ export class Controller implements UI {
   escape?: () => void;
   /** The models in use, for the status line. */
   brain = '';
+  /** User-invocable skills available for `/` autocomplete. */
+  skillCommands: { name: string; arg?: string; help: string }[] = [];
+  /** Current project folder for `@file` suggestions in the composer. */
+  projectRoot?: string;
   onMode?: (m: Mode) => void;
   /** Set by the app: hands the terminal to another program while `fn` runs. */
   suspend?: (fn: () => Promise<void>) => Promise<void>;
 
-  constructor(mode: Mode) { this.current = mode; }
+  constructor(mode: Mode, private historyStore?: PromptHistory) {
+    this.current = mode;
+    if (historyStore) this.history = historyStore.load();
+  }
 
   subscribe(fn: () => void): () => void { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   private changed(): void { for (const f of this.listeners) f(); }
@@ -60,7 +70,14 @@ export class Controller implements UI {
   log(kind: LogKind, text: string): void { this.lines = [...this.lines, { id: this.n++, kind, text: clean(text) }]; this.changed(); }
   update(state: State): void { this.state = state; this.changed(); }
   tokens(n: number): void { this.work.tokens += n; }
-  busy(label: string | null): void { if (label && !this.work.since) this.work.since = Date.now(); this.working = label && clean(label); this.changed(); }
+  private sleepHeld = false;
+  busy(label: string | null): void {
+    if (label && !this.work.since) this.work.since = Date.now();
+    if (label && !this.sleepHeld) { this.sleepHeld = true; startPreventSleep(); }
+    else if (!label && this.sleepHeld) { this.sleepHeld = false; stopPreventSleep(); }
+    this.working = label && clean(label);
+    this.changed();
+  }
 
   mode(): Mode { return this.current; }
 
@@ -73,6 +90,11 @@ export class Controller implements UI {
   private exact = false;
   verbatim(): boolean { return this.exact; }
   setVerbatim(on: boolean): void { this.exact = on; this.changed(); }
+
+  /** On: composer uses Vim normal/insert modal editing. */
+  private vimOn = false;
+  vim(): boolean { return this.vimOn; }
+  setVim(on: boolean): void { this.vimOn = on; this.changed(); }
 
   setMode(mode: Mode): void {
     if (mode === this.current) return;
@@ -90,6 +112,7 @@ export class Controller implements UI {
   }
 
   private push(p: Partial<Prompt>): Promise<Pick> {
+    if (this.work.since && Date.now() - this.work.since >= 10_000) notify(p.title ?? 'Waiting for your input');
     this.work = { since: 0, tokens: 0 };
     return new Promise((resolve, reject) => {
       const id = this.n++;
@@ -108,11 +131,12 @@ export class Controller implements UI {
     const p = this.prompts[0];
     if (p?.secret) { if (text) p.done({ text }); return; }
     if (!text) return;
-    this.history = [...this.history.filter((h) => h !== text), text];
-    const cmd = /^\/([a-z]+)(?:\s+([\s\S]*))?$/.exec(text);
+    this.history = [...this.history.filter((h) => h !== text), text].slice(-200);
+    this.historyStore?.add(text, this.state?.existing?.origin);
+    const cmd = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(text);
     if (cmd) {
       this.log('you', text);
-      if (!this.onCommand?.(cmd[1]!, cmd[2]?.trim() ?? '')) this.log('warn', `There is no /${cmd[1]} here. Type /help to see what there is.`);
+      if (!this.onCommand?.(cmd[1]!.toLowerCase(), cmd[2]?.trim() ?? '')) this.log('warn', `There is no /${cmd[1]} here. Type /help to see what there is.`);
       return;
     }
     const n = /^[1-9]$/.test(text) && !p?.search ? p?.choices[Number(text) - 1] : undefined;
@@ -133,6 +157,7 @@ export class Controller implements UI {
     this.queue = [];
     this.interrupt = undefined;
     this.state = null;
+    if (this.sleepHeld) { this.sleepHeld = false; stopPreventSleep(); }
     this.working = null;
     this.work = { since: 0, tokens: 0 };
     this.changed();

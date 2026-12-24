@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from '
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { COMMANDS } from './compose.js';
+import { copyToClipboard } from './clipboard.js';
 import type { Controller } from './controller.js';
+import { costs } from './cost.js';
 import { DemoEngine } from './demo.js';
 import { ChatEngine } from './chat.js';
 import { ClaudeEngine, type Auth, type Engine } from './engine.js';
@@ -10,10 +12,14 @@ import { EvilEngine } from './evil.js';
 import { clearCopies, findProject, inside, openProject, projectAt } from './existing.js';
 import { Stopped } from './gate.js';
 import type { Source } from './github.js';
+import { formatHooks } from './hooks.js';
 import { AuthError } from './http.js';
 import { Library, repoName } from './library.js';
+import { formatMcpServers } from './mcp.js';
+import { clearMemories, forgetMemory, formatMemories, memoryDir, saveMemory } from './memory.js';
 import { isLocal, keyId, label, provider, Settings, takesEffort, type Config, type ModelRef } from './providers.js';
 import { describe, Setup } from './setup.js';
+import { findSkill, loadSkills, renderSkill } from './skills.js';
 import { Docker, type Sandbox } from './sandbox.js';
 import { isEmpty, newState, slug, Store, writeAtomic } from './store.js';
 import { Intent, MODES, type Mode, type State } from './types.js';
@@ -38,6 +44,7 @@ export interface ShellOptions {
 
 const KEYS = `Enter sends, Shift+Enter (or \\ then Enter) starts a new line
 ↑ ↓ move through choices, or through what you typed before
+Ctrl+R searches your saved prompt history
 Esc clears the box, or interrupts Rogue when it is empty
 Shift+Tab switches between plan, approve and auto
 You can type at any time. While Rogue works, it picks up your message at the next step.`;
@@ -60,6 +67,15 @@ export class Shell {
     this.library = new Library(o.home);
     this.engine = o.engine ?? null;
     ui.onCommand = (name, arg) => this.command(name, arg);
+    this.refreshContext();
+  }
+
+  private refreshContext(): void {
+    const root = this.activeRoot();
+    this.ui.projectRoot = root;
+    this.ui.skillCommands = loadSkills(root, this.o.home)
+      .filter((s) => s.userInvocable)
+      .map((s) => ({ name: s.name, arg: s.argumentHint ? `[${s.argumentHint.replace(/^\[|\]$/g, '')}]` : undefined, help: `${s.description} (${s.source} skill)` }));
   }
 
   // ---- Models and keys ----
@@ -242,6 +258,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
     const stop = this.stop = new AbortController();
     this.live = state;
     this.root = real.root;
+    this.refreshContext();
     this.ui.setMode(state.mode);
     this.ui.onMode = (m) => { state.mode = m; real.save(state); };
     this.ui.log('info', state.existing ? `Working in ${state.existing.origin}. Each edit is tested first, then written there. Nothing is committed for you.` : `Project folder: ${real.root}`);
@@ -265,6 +282,7 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
       this.stop = null;
       this.live = null;
       this.root = null;
+      this.refreshContext();
       this.ui.onMode = undefined;
       this.ui.reset();
     }
@@ -429,6 +447,41 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
         if (!state) return false;
         ui.log('doc', state.blueprint ? show.blueprint(state.blueprint) + `\n${state.tasks.filter((t) => t.status === 'done').length} of ${state.tasks.length} tasks done` : state.brief ? show.brief(state.brief) : state.idea);
         return true;
+      case 'cost':
+        ui.log('doc', costs.summary());
+        return true;
+      case 'compact':
+        void this.compactNow(arg);
+        return true;
+      case 'skills': {
+        const all = loadSkills(this.activeRoot(), this.o.home);
+        if (all.length === 0) ui.log('info', 'No skills found. Add SKILL.md files under .rogue/skills/ or ~/.rogue/skills/.');
+        else ui.log('doc', `# Skills\n${all.map((s) => `- /${s.name}${s.argumentHint ? ` ${s.argumentHint}` : ''} (${s.source}): ${s.description}`).join('\n')}`);
+        return true;
+      }
+      case 'skill':
+        return this.runSkill(arg);
+      case 'memory':
+        this.handleMemory(arg);
+        return true;
+      case 'hooks':
+        ui.log('doc', formatHooks(this.activeRoot(), this.o.home));
+        return true;
+      case 'mcp':
+        ui.log('doc', formatMcpServers(this.activeRoot(), this.o.home));
+        return true;
+      case 'copy': {
+        const last = [...ui.lines].reverse().find((l) => l.kind === 'agent' || l.kind === 'doc')?.text ?? '';
+        const text = arg.trim() || last;
+        if (!text) { ui.log('warn', 'Nothing to copy yet.'); return true; }
+        const res = copyToClipboard(text);
+        ui.log(res.ok ? 'ok' : 'warn', res.ok ? `Copied ${text.length} characters to clipboard (${res.via})` : 'Could not access clipboard');
+        return true;
+      }
+      case 'vim':
+        ui.setVim(!ui.vim());
+        ui.log('info', ui.vim() ? 'Vim mode on (Esc for normal mode, i/a to insert, Enter sends)' : 'Vim mode off');
+        return true;
       case 'list': case 'add': case 'remove': case 'refresh': void this.edit(name, arg); return true;
       case 'update': void this.update(); return true;
       case 'stop': if (!state) return false; this.leave(); return true;
@@ -441,7 +494,89 @@ ${this.talk.slice(-10).join('\n')}`, { budgetUsd: Math.min(1, this.o.budgetUsd),
         p.done({ text: `/${name}${arg ? ` ${arg}` : ''}` });
         return true;
       }
-      default: return false;
+      default: {
+        // Allow `/skill-name [args]` directly for any loaded user-invocable skill.
+        const match = findSkill(loadSkills(this.activeRoot(), this.o.home), name);
+        if (match?.userInvocable) return this.invokeSkill(match, arg);
+        return false;
+      }
+    }
+  }
+
+  private activeRoot(): string | undefined {
+    return this.live?.existing?.origin ?? this.root ?? this.here ?? this.o.cwd;
+  }
+
+  private runSkill(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      this.ui.log('warn', 'Say which skill to run, for example: /skill review src/app.tsx. Use /skills to list them.');
+      return true;
+    }
+    const [skillName, ...rest] = trimmed.split(/\s+/);
+    const match = findSkill(loadSkills(this.activeRoot(), this.o.home), skillName!);
+    if (!match) {
+      this.ui.log('warn', `No skill named "${skillName}". Use /skills to see what is available.`);
+      return true;
+    }
+    return this.invokeSkill(match, rest.join(' '));
+  }
+
+  private invokeSkill(skill: ReturnType<typeof loadSkills>[number], args: string): boolean {
+    const expanded = renderSkill(skill, args);
+    const p = this.ui.prompts[0];
+    this.ui.log('info', `Running skill /${skill.name}${args ? ` ${args}` : ''}`);
+    if (!this.ui.state && p && p.title === null) p.done({ text: expanded });
+    else this.ui.later(expanded);
+    return true;
+  }
+
+  private handleMemory(arg: string): void {
+    const base = this.activeRoot() ?? process.cwd();
+    const dir = memoryDir(base, this.o.home);
+    const trimmed = arg.trim();
+    if (!trimmed || trimmed === 'list') { this.ui.log('doc', formatMemories(dir)); return; }
+    if (trimmed === 'clear') {
+      const n = clearMemories(dir);
+      this.ui.log('ok', n ? `Cleared ${n} saved memor${n === 1 ? 'y' : 'ies'}` : 'No saved memories to clear');
+      return;
+    }
+    const forget = /^forget\s+([\s\S]+)$/i.exec(trimmed);
+    if (forget) {
+      const removed = forgetMemory(dir, forget[1]!);
+      if (removed.length) this.ui.log('ok', `Forgot: ${removed.join(', ')}`);
+      else this.ui.log('warn', `No saved memory matched "${forget[1]!.trim()}"`);
+      return;
+    }
+    const add = /^(?:add|save)\s+([\s\S]+)$/i.exec(trimmed);
+    if (add) {
+      const text = add[1]!.trim();
+      const name = text.split(/[.\n:]/)[0]!.trim().slice(0, 48) || 'note';
+      const saved = saveMemory(dir, { name, description: text.slice(0, 120), type: 'project', body: text });
+      this.ui.log('ok', `Saved memory "${name}" (${saved.filename})`);
+      return;
+    }
+    this.ui.log('warn', 'Use /memory, /memory add <note>, /memory forget <name>, or /memory clear');
+  }
+
+  private async compactNow(instructions: string): Promise<void> {
+    if (this.talk.length > 4 && !this.live) {
+      this.talk = this.talk.slice(-4);
+      this.ui.log('ok', 'Trimmed earlier opening-screen chat to the latest 4 messages');
+      return;
+    }
+    if (!this.engine?.compact) {
+      this.ui.log('info', 'Nothing to compact yet (active build session uses chat completions).');
+      return;
+    }
+    this.ui.busy('Compacting conversation');
+    try {
+      const msg = await this.engine.compact(instructions || undefined);
+      this.ui.log(msg ? 'ok' : 'info', msg ?? 'Conversation is already short enough — nothing to compact.');
+    } catch (e) {
+      this.ui.log('error', `Compaction failed: ${(e as Error).message}`);
+    } finally {
+      this.ui.busy(null);
     }
   }
 

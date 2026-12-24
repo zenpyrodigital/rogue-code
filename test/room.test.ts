@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { estimate, fit, size, type Room } from '../src/room.js';
+import { compact, compactPrompt, estimate, fit, formatCompactSummary, size, type Room } from '../src/room.js';
 
 const big = (n = 4000): string => 'x'.repeat(n);
 const talk = (): Room[] => [
@@ -54,4 +54,30 @@ test('clearing stops as soon as there is room again', () => {
   fit(m, limit);
   assert.match(m[3]!.content!, /call the tool again/);
   assert.equal(m[5]!.content!.length, 4000, 'the second one was not touched');
+});
+
+test('formatCompactSummary strips analysis scratchpad and unwraps summary', () => {
+  const raw = '<analysis>thinking steps</analysis>\n\n<summary>\n1. Built auth\n2. Tests pass\n</summary>';
+  assert.equal(formatCompactSummary(raw), 'Summary:\n1. Built auth\n2. Tests pass');
+  assert.match(compactPrompt('focus on DB schema'), /focus on DB schema/);
+});
+
+test('compact summarizes older turns while keeping system prompt and recent tail', async () => {
+  const m = talk();
+  let seenPrompt = '';
+  const res = await compact(m, async (transcript, prompt) => {
+    seenPrompt = prompt;
+    assert.match(transcript, /build a thing/);
+    return '<analysis>draft</analysis><summary>Built the first thing.</summary>';
+  }, { keepRecent: 2, instructions: 'keep API details' });
+
+  assert.equal(res.compacted, true);
+  assert.ok(res.afterTokens < res.beforeTokens);
+  assert.match(seenPrompt, /keep API details/);
+  assert.equal(m[0]!.role, 'system');
+  assert.equal(m[1]!.role, 'user');
+  assert.match(m[1]!.content!, /Built the first thing/);
+  assert.doesNotMatch(m[1]!.content!, /draft/);
+  assert.equal(m.at(-2)!.content, 'now do more');
+  assert.equal(m.at(-1)!.content, 'ok');
 });

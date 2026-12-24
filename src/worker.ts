@@ -1,5 +1,6 @@
 // One worker of evil mode, in its own process. It does one job for the Rogue that started it, and asks that Rogue for everything that needs approval, a container or a borrowed file.
 import { ChatEngine } from './chat.js';
+import { costs } from './cost.js';
 import { BudgetError, checkDeclined, ClaudeEngine, RefusalError, type BuildTools, type CallContext } from './engine.js';
 import type { FromWorker, ToWorker, WorkerStart } from './evil.js';
 import type { Verdict } from './gate.js';
@@ -24,6 +25,7 @@ process.on('message', (m: ToWorker) => {
 async function work(j: WorkerStart): Promise<void> {
   let refused = false;
   const auth = { key: async () => { if (refused) throw new AuthError('The key was not accepted'); return j.key; }, reject: () => { refused = true; } };
+  costs.onRecord = (model, usage, usd) => say({ t: 'usage', model, usage, usd });
   const engine = j.ref.provider === 'anthropic' ? new ClaudeEngine(auth, j.ref.model, j.ref.effort) : new ChatEngine(j.ref, auth);
   const far = (name: keyof BuildTools) => (...args: unknown[]): Promise<string> => ask<string>({ what: 'tool', name, args });
   // Notes are fetched ahead, because the engines look for them without waiting.

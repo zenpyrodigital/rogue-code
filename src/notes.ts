@@ -1,17 +1,21 @@
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { memoryPrompt } from './memory.js';
+import { loadSkills, skillsIndex } from './skills.js';
 import { readPlain } from './store.js';
 import type { State } from './types.js';
 
-/** Files with instructions for AI tools. The first one wins where they disagree. */
+/** Files with instructions, skills, hooks or MCP config for AI tools. Never copied from borrowed repos. */
 const FILES = ['rogue.md', 'agents.md', 'claude.md'];
-export const isNotes = (path: string): boolean => FILES.includes(path.slice(path.lastIndexOf('/') + 1).toLowerCase());
+const AI_CONFIG = /(^|\/)(\.(rogue|claude|agents)\/(skills|hooks\.json|mcp\.json)|\.mcp\.json)(\/|$)/i;
+export const isNotes = (path: string): boolean =>
+  FILES.includes(path.slice(path.lastIndexOf('/') + 1).toLowerCase()) || AI_CONFIG.test(path.replace(/\\/g, '/'));
 
 const names = (root: string): string[] => { try { return readdirSync(root); } catch { return []; } };
 export const hasNotes = (root: string): boolean => names(root).some((f) => f.toLowerCase() === 'rogue.md');
 
 /** The project's own instructions as they are now, worded for the model. Empty when there are none. Links are not followed. */
-export function projectNotes(root: string): string {
+export function projectNotes(root: string, home?: string): string {
   const all = names(root);
   const seen = new Set<string>();
   const parts: string[] = [];
@@ -23,7 +27,10 @@ export function projectNotes(root: string): string {
     seen.add(text);
     parts.push(`--- ${name}\n${text.slice(0, 12_000)}`);
   }
-  return parts.length ? `\n\nThe user keeps these notes and rules for this project. Follow them. Where they disagree, the first file wins. Parts about tools you do not have do not apply.\n${parts.join('\n\n')}` : '';
+  const notes = parts.length ? `\n\nThe user keeps these notes and rules for this project. Follow them. Where they disagree, the first file wins. Parts about tools you do not have do not apply.\n${parts.join('\n\n')}` : '';
+  const mem = memoryPrompt(root, home);
+  const skills = skillsIndex(loadSkills(root, home));
+  return notes + mem + skills;
 }
 
 /** The first ROGUE.md. After this it belongs to the user, and Rogue only reads it. */

@@ -8,6 +8,7 @@ import { Gate, Stopped, type UI } from './gate.js';
 import { land, landedFiles, mirror, overview } from './existing.js';
 import { Git } from './git.js';
 import type { Source } from './github.js';
+import { runHooks } from './hooks.js';
 import { lookUp, type Library } from './library.js';
 import { firstNotes, hasNotes, projectNotes } from './notes.js';
 import type { Sandbox } from './sandbox.js';
@@ -381,16 +382,20 @@ Leave out fork or compose only if no project fits. Name only repos from the list
     }
   }
 
-  /** A command of your own, run in the container after each task that passed. `ROGUE_AFTER_TASK` turns it on. */
+  /** A command of your own, run after each task that passed (`ROGUE_AFTER_TASK` or `AfterTask` hooks). */
   private async afterTask(): Promise<void> {
     const hook = process.env.ROGUE_AFTER_TASK?.trim();
-    if (!hook) return;
-    this.d.ui.busy(`Running your hook: ${hook}`);
-    const r = await this.d.sandbox.run(hook, { signal: this.d.signal, timeoutMs: 120_000 });
-    this.d.ui.busy(null);
-    const tail = r.output.trim().split('\n').slice(-8).join('\n');
-    if (r.code === 0) this.d.ui.log('info', `Your hook passed${tail ? `:\n${tail}` : ''}`);
-    else this.d.ui.log('warn', `Your hook failed (${r.code}). Rogue carries on${tail ? `:\n${tail}` : ''}`);
+    if (hook) {
+      this.d.ui.busy(`Running your hook: ${hook}`);
+      const r = await this.d.sandbox.run(hook, { signal: this.d.signal, timeoutMs: 120_000 });
+      this.d.ui.busy(null);
+      const tail = r.output.trim().split('\n').slice(-8).join('\n');
+      if (r.code === 0) this.d.ui.log('info', `Your hook passed${tail ? `:\n${tail}` : ''}`);
+      else this.d.ui.log('warn', `Your hook failed (${r.code}). Rogue carries on${tail ? `:\n${tail}` : ''}`);
+    }
+    const res = await runHooks({ event: 'AfterTask', root: this.d.store.root }, { projectRoot: this.d.store.root, signal: this.d.signal });
+    for (const note of res.notes) this.d.ui.log('info', note);
+    for (const warn of res.warnings) this.d.ui.log('warn', warn);
   }
 
   /** The model that reads borrowed files: a regular, censored worker if there is one, the same model otherwise. */

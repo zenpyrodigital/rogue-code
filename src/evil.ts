@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { BudgetError, looksDeclined, RefusalError, ClaudeEngine, type Auth, type BuildJob, type BuildTools, type CallContext, type Engine } from './engine.js';
 import { ChatEngine } from './chat.js';
+import { costs, type TokenUsage } from './cost.js';
 import type { LogKind, Request } from './gate.js';
 import { AuthError } from './http.js';
 import { label, type Config, type ModelRef } from './providers.js';
@@ -12,6 +13,7 @@ import { appFiles, buildTools, readApp } from './tools.js';
 export interface WorkerStart { ref: ModelRef; key: string | null; root: string; prompt: string; budgetUsd: number }
 export type FromWorker =
   | { t: 'log'; kind: LogKind; text: string } | { t: 'spent'; usd: number } | { t: 'tokens'; n: number }
+  | { t: 'usage'; model: string; usage: TokenUsage; usd: number }
   | { t: 'ask'; id: number; what: 'gate'; request: Request } | { t: 'ask'; id: number; what: 'notes' } | { t: 'ask'; id: number; what: 'tool'; name: keyof BuildTools; args: unknown[] }
   | { t: 'done'; summary: string } | { t: 'fail'; why: 'refusal' | 'budget' | 'auth' | 'error'; message: string };
 export type ToWorker = { t: 'start'; job: WorkerStart } | { t: 'answer'; id: number; ok: boolean; value: unknown };
@@ -198,6 +200,7 @@ export class EvilEngine implements Engine {
           if (m.t === 'log') ctx.log(m.kind, m.text);
           else if (m.t === 'spent') ctx.spent(m.usd);
           else if (m.t === 'tokens') ctx.tokens?.(m.n);
+          else if (m.t === 'usage') costs.record(m.model, m.usage, m.usd);
           else if (m.t === 'done') resolve(m.summary);
           else if (m.t === 'fail') {
             if (m.why === 'auth') auth.reject();

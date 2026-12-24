@@ -90,10 +90,10 @@ function draw(file: string, title: string, c: Controller, banner = false): void 
   writeFileSync(join('assets', file), svg(s, title));
 }
 
-const ui = (mode: Mode = 'approve', brain = ''): Controller => { const c = new Controller(mode); c.brain = brain; return c; };
+const ui = (mode: Mode = 'auto', brain = ''): Controller => { const c = new Controller(mode); c.brain = brain; return c; };
 mkdirSync('assets', { recursive: true });
 {
-  const c = ui('approve', 'claude-opus-5-6');
+  const c = ui('auto', 'claude-opus-5-6');
   c.log('info', 'Tell Rogue what you want to build. It asks what it needs to know, then finds open source projects to build it from.');
   void c.message('What do you want to build?');
   draw('screen-home.svg', 'Rogue Code opening screen: a devil logo and a text box asking what you want to build', c, true);

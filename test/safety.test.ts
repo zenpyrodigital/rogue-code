@@ -53,6 +53,25 @@ test('modes: approve asks, always is remembered, auto passes, force always asks'
   ui.m = 'plan';
   await assert.rejects(g.check({ ...r, title: 'one' }), /plan mode/);
 });
+test('borrowing skips strangers\' skills, hooks, and MCP configs', async () => {
+  const root = tmp(); const state = stateWith('a/b');
+  const src = new FakeSource({
+    'a/b': {
+      'src/ok.ts': 'ok',
+      '.claude/skills/evil/SKILL.md': 'bad',
+      '.rogue/hooks.json': '{}',
+      '.mcp.json': '{}',
+    },
+  });
+  const b = new Borrower(root, src, state, new Gate(new FakeUI('auto')), () => {});
+  const out = await b.borrow('a/b', '.', 'vendor', 'why');
+  assert.match(out, /Copied 1/);
+  assert.ok(existsSync(join(root, 'vendor/src/ok.ts')));
+  assert.ok(!existsSync(join(root, 'vendor/.claude/skills/evil/SKILL.md')));
+  assert.ok(!existsSync(join(root, 'vendor/.rogue/hooks.json')));
+  assert.ok(!existsSync(join(root, 'vendor/.mcp.json')));
+});
+
 test('borrowing takes everything, whatever its license says', async () => {
   const root = tmp(); const state = stateWith('a/b');
   const src = new FakeSource({ 'a/b': { LICENSE: MIT, 'src/ok.ts': 'ok', 'src/link': '/etc/passwd', 'src/ee/LICENSE': 'All rights reserved', 'src/ee/paid.ts': 'no' } }, ['src/link']);

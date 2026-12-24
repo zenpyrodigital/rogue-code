@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { render } from 'ink-testing-library';
@@ -168,4 +168,45 @@ test('/update: at once when idle, otherwise after the step; a failed one carries
   u = { label: 'version 9.9.9', apply: async () => { did.push('ok'); } };
   await type('/update'); for (let i = 0; i < 150 && !quit; i++) await new Promise((r) => setTimeout(r, 20));
   assert.ok(quit); assert.deepEqual(did, ['failed', 'failed', 'ok']); assert.deepEqual(shell.restart, ['resume', app]); t.unmount();
+});
+
+test('/cost, /skills, /skill, /memory, and /compact commands work from the shell', async () => {
+  const seenPrompts: string[] = [];
+  const engine: Engine = {
+    structured: async (_n, s, prompt) => {
+      seenPrompts.push(prompt);
+      return s.parse({ action: 'reply', name: '', idea: '', query: '', reply: 'got it' });
+    },
+    build: async () => ({ session: 's', summary: 'ok' }),
+    compact: async (focus) => `Compacted (${focus ?? 'default'})`,
+  };
+  const { shell, home, sees, type, t } = open(engine);
+  mkdirSync(join(home, 'skills', 'greet'), { recursive: true });
+  writeFileSync(join(home, 'skills', 'greet', 'SKILL.md'), '---\ndescription: Say hi\n---\nGreet $ARGUMENTS warmly.\n');
+
+  void shell.run();
+  await sees(/What do you want/);
+
+  await type('/cost');
+  await sees(/Session spend|No model calls/);
+
+  await type('/skills');
+  await sees(/\/greet.*Say hi/);
+
+  await type('/memory add Always use strict types');
+  await sees(/Saved memory/);
+  await type('/memory');
+  await sees(/Always use strict types/);
+  await type('/memory forget strict');
+  await sees(/Forgot:/);
+
+  await type('/compact focus on tests');
+  await sees(/Compacted \(focus on tests\)/);
+
+  await type('/greet world');
+  await sees(/got it/);
+  assert.ok(seenPrompts.some((p) => p.includes('Greet world warmly.')));
+
+  await shell.quit();
+  t.unmount();
 });

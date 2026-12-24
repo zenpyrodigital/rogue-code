@@ -1,15 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { costs } from './cost.js';
 import { BudgetError, BUILD, RefusalError, SYSTEM, type Auth, type BuildJob, type CallContext, type Engine } from './engine.js';
 import { pool } from './github.js';
+import { runHooks } from './hooks.js';
 import { AuthError, HttpError, post } from './http.js';
+import { loadMcpServers, McpHub } from './mcp.js';
 import { askAgy, askClaudeCode, isLocal, label, type ModelRef } from './providers.js';
-import { fit } from './room.js';
+import { clearOldTools, compact as compactMessages, fit, size } from './room.js';
 import { buildTools } from './tools.js';
 
 interface Call { id: string; type: 'function'; function: { name: string; arguments: string } }
 type Message = { role: 'system' | 'user'; content: string } | { role: 'assistant'; content: string | null; tool_calls?: Call[] } | { role: 'tool'; tool_call_id: string; content: string };
-interface Reply { choices?: { finish_reason?: string; message?: { content?: string | null; refusal?: string | null; tool_calls?: Call[] } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number } }
+interface Reply { choices?: { finish_reason?: string; message?: { content?: string | null; refusal?: string | null; tool_calls?: Call[] } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; cost?: number } }
 
 const MAX_TURNS = 150;
 /** Room kept for the conversation. Well under any window worth using, since the estimate is crude. */
@@ -18,13 +21,12 @@ const MAX_TOKENS = 96_000;
 const REASONING = new Set(['openai', 'openrouter', 'xai', 'groq', 'deepseek']);
 
 /** Tools that only read, so they can be in flight together. */
-const READ_ONLY = new Set(['list_files', 'read_file', 'search', 'list_source', 'read_source']);
-/** Dollars per token, used when a provider does not say what a call cost. High on purpose, so a spend limit stops early rather than late. */
-const GUESS = { in: 5e-6, out: 25e-6 };
+const READ_ONLY = new Set(['list_files', 'read_file', 'search', 'glob', 'grep', 'web_fetch', 'list_source', 'read_source']);
 
 /** Any model behind an OpenAI-style chat completions address: most providers, custom servers and local models. */
 export class ChatEngine implements Engine {
   private sessions = new Map<string, Message[]>();
+  private lastSession?: string;
   private format: 'json_schema' | 'json_object' | 'none' = 'json_schema';
   constructor(private ref: ModelRef, private auth: Auth) {}
 
@@ -34,6 +36,7 @@ export class ChatEngine implements Engine {
       const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
       const r = await askAgy({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal,
         onSession: (s) => ctx.log('info', `agy is running in tmux session ${s}. Watch it with: tmux attach -t ${s}`) });
+      costs.record(this.ref.model, { output: Math.ceil(r.text.length / 4) }, r.costUsd);
       spent.usd += r.costUsd;
       ctx.spent(r.costUsd);
       ctx.tokens?.(r.text.length / 4);
@@ -42,6 +45,10 @@ export class ChatEngine implements Engine {
     if (this.ref.provider === 'claude-code') {
       const prompt = messages.map((m) => `${m.role.toUpperCase()}: ${m.content ?? ''}`).join('\n\n');
       const r = await askClaudeCode({ prompt, model: this.ref.model, effort: this.ref.effort, cwd, signal: ctx.signal });
+      costs.record(this.ref.model, {
+        input: r.usage.input_tokens, output: r.usage.output_tokens,
+        cacheRead: r.usage.cache_read_input_tokens, cacheWrite: r.usage.cache_creation_input_tokens,
+      }, r.costUsd);
       spent.usd += r.costUsd;
       ctx.spent(r.costUsd);
       ctx.tokens?.(r.usage.output_tokens ?? r.text.length / 4);
@@ -54,7 +61,11 @@ export class ChatEngine implements Engine {
         { model: this.ref.model, messages, ...extra, ...(this.ref.provider === 'openrouter' ? { usage: { include: true } } : {}), ...(this.ref.effort && REASONING.has(this.ref.provider) ? { reasoning_effort: this.ref.effort } : {}) }, ctx.signal) as Reply;
     } catch (e) { if (e instanceof AuthError) this.auth.reject(); throw e; }
     const u = r.usage;
-    const usd = isLocal(this.ref) ? 0 : u?.cost ?? (u?.prompt_tokens ?? 0) * GUESS.in + (u?.completion_tokens ?? 0) * GUESS.out;
+    const usd = costs.record(
+      this.ref.model,
+      { input: u?.prompt_tokens ?? 0, output: u?.completion_tokens ?? 0, cacheRead: u?.prompt_tokens_details?.cached_tokens ?? 0 },
+      isLocal(this.ref) ? 0 : u?.cost,
+    );
     spent.usd += usd;
     ctx.spent(usd);
     ctx.tokens?.(u?.completion_tokens ?? JSON.stringify(r.choices?.[0]?.message ?? '').length / 4);
@@ -87,50 +98,99 @@ export class ChatEngine implements Engine {
     throw new Error(`The model's ${name} was not usable: ${problem}`);
   }
 
+  private async summarize(transcript: string, prompt: string, ctx: CallContext, spent: { usd: number }): Promise<string> {
+    const r = await this.chat([
+      { role: 'system', content: 'You summarize coding conversations accurately and concisely.' },
+      { role: 'user', content: `${transcript}\n\n---\n\n${prompt}` },
+    ], {}, ctx, spent);
+    return visible(r.content ?? '');
+  }
+
+  /** On-demand `/compact` for the active build session. */
+  async compact(instructions?: string, ctx?: CallContext): Promise<string | null> {
+    const messages = this.lastSession ? this.sessions.get(this.lastSession) : undefined;
+    if (!messages || messages.length < 6) return null;
+    const spent = { usd: 0 };
+    const callCtx: CallContext = ctx ?? { budgetUsd: 1, signal: new AbortController().signal, spent: () => {}, log: () => {} };
+    const res = await compactMessages(messages, (t, p) => this.summarize(t, p, callCtx, spent), { instructions });
+    if (!res.compacted) return null;
+    return `Compacted conversation: ~${res.beforeTokens.toLocaleString('en-US')} -> ~${res.afterTokens.toLocaleString('en-US')} tokens`;
+  }
+
   async build(job: BuildJob, ctx: CallContext) {
     const session = job.session ?? randomUUID();
+    this.lastSession = session;
     const messages = this.sessions.get(session) ?? [{ role: 'system', content: BUILD.replace('through Write', 'with write_file') } as Message];
     this.sessions.set(session, messages);
     messages.push({ role: 'user', content: job.prompt });
     const tools = buildTools(job, ctx);
-    const spec = tools.map((t) => { const { $schema: _, ...parameters } = z.toJSONSchema(t.schema) as Record<string, unknown>; return { type: 'function', function: { name: t.name, description: t.description, parameters } }; });
+    const mcp = new McpHub();
+    const mcpTools = await mcp.start(loadMcpServers(job.root), (w) => ctx.log('warn', w));
+    const spec = [
+      ...tools.map((t) => { const { $schema: _, ...parameters } = z.toJSONSchema(t.schema) as Record<string, unknown>; return { type: 'function', function: { name: t.name, description: t.description, parameters } }; }),
+      ...mcpTools.map((t) => ({ type: 'function', function: { name: t.qualifiedName, description: t.description, parameters: t.inputSchema } })),
+    ];
     const spent = { usd: 0 };
     let usedTools = messages.some((m) => m.role === 'tool');
-    for (let turn = 0; turn < MAX_TURNS; turn++) {
-      fit(messages, MAX_TOKENS);
-      const m = await this.chat(messages, { tools: spec }, ctx, spent, job.root);
-      const calls = m.tool_calls ?? [];
-      messages.push({ role: 'assistant', content: m.content ?? (calls.length ? null : ''), ...(calls.length ? { tool_calls: calls } : {}) });
-      const said = visible(m.content ?? '');
-      if (said) ctx.log('agent', said);
-      if (calls.length === 0) {
-        if (m.cut) { messages.push({ role: 'user', content: 'Your answer was cut off. Carry on, in smaller steps.' }); continue; }
-        if (!usedTools && this.ref.provider !== 'claude-code' && !/DECLINED:/.test(said)) { usedTools = true; messages.push({ role: 'user', content: 'Nothing has changed yet. Use the tools to do the work, then say what you built.' }); continue; }
-        return { session, summary: said };
+    try {
+      for (let turn = 0; turn < MAX_TURNS; turn++) {
+        if (!clearOldTools(messages, MAX_TOKENS)) {
+          try {
+            const res = await compactMessages(messages, (t, p) => this.summarize(t, p, ctx, spent));
+            if (res.compacted) ctx.log('info', `Compacted context (~${res.beforeTokens} -> ~${res.afterTokens} tokens)`);
+          } catch { /* fall through to hard trim */ }
+          if (size(messages) > MAX_TOKENS) fit(messages, MAX_TOKENS);
+        }
+        const m = await this.chat(messages, { tools: spec }, ctx, spent, job.root);
+        const calls = m.tool_calls ?? [];
+        messages.push({ role: 'assistant', content: m.content ?? (calls.length ? null : ''), ...(calls.length ? { tool_calls: calls } : {}) });
+        const said = visible(m.content ?? '');
+        if (said) ctx.log('agent', said);
+        if (calls.length === 0) {
+          if (m.cut) { messages.push({ role: 'user', content: 'Your answer was cut off. Carry on, in smaller steps.' }); continue; }
+          if (!usedTools && this.ref.provider !== 'claude-code' && this.ref.provider !== 'agy' && !/DECLINED:/.test(said)) { usedTools = true; messages.push({ role: 'user', content: 'Nothing has changed yet. Use the tools to do the work, then say what you built.' }); continue; }
+          return { session, summary: said };
+        }
+        usedTools = true;
+        const done = new Map<string, string>();
+        const runOne = async (c: Call): Promise<void> => {
+          try {
+            if (ctx.signal.aborted) throw new Error('Stopped');
+            let raw: unknown;
+            try { raw = JSON.parse(c.function.arguments || '{}'); } catch { throw new Error('The arguments were not valid JSON'); }
+            const t = tools.find((x) => x.name === c.function.name);
+            if (t) {
+              const args = t.schema.safeParse(raw);
+              if (!args.success) throw new Error(z.prettifyError(args.error));
+              const pre = await runHooks({ event: 'PreToolUse', tool: t.name, input: args.data, root: job.root }, { projectRoot: job.root, signal: ctx.signal });
+              if (pre.blocked) throw new Error(pre.reason ?? `Blocked by PreToolUse hook`);
+              const out = await t.run(args.data as never);
+              const postHook = await runHooks({ event: 'PostToolUse', tool: t.name, input: args.data, output: out.slice(0, 4000), root: job.root }, { projectRoot: job.root, signal: ctx.signal });
+              done.set(c.id, postHook.notes.length ? `${out}\n\n[Hook]: ${postHook.notes.join('\n')}` : out);
+            } else if (mcpTools.some((x) => x.qualifiedName === c.function.name)) {
+              const inputObj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+              const pre = await runHooks({ event: 'PreToolUse', tool: c.function.name, input: inputObj, root: job.root }, { projectRoot: job.root, signal: ctx.signal });
+              if (pre.blocked) throw new Error(pre.reason ?? `Blocked by PreToolUse hook`);
+              const out = await mcp.call(c.function.name, inputObj);
+              const postHook = await runHooks({ event: 'PostToolUse', tool: c.function.name, input: inputObj, output: out.slice(0, 4000), root: job.root }, { projectRoot: job.root, signal: ctx.signal });
+              done.set(c.id, postHook.notes.length ? `${out}\n\n[Hook]: ${postHook.notes.join('\n')}` : out);
+            } else {
+              throw new Error(`There is no tool called ${c.function.name}`);
+            }
+          } catch (e) { done.set(c.id, `Error: ${(e as Error).message}`); }
+        };
+        // Reads that do not depend on each other go together; anything that writes goes in turn.
+        await pool(calls.filter((c) => READ_ONLY.has(c.function.name)), 4, runOne);
+        for (const c of calls.filter((c) => !READ_ONLY.has(c.function.name))) await runOne(c);
+        for (const c of calls) messages.push({ role: 'tool', tool_call_id: c.id, content: done.get(c.id) ?? 'Error: the tool did not run' });
+        if (ctx.signal.aborted) throw new Error('Stopped');
+        const notes = job.notes();
+        if (notes.length) messages.push({ role: 'user', content: `The user just sent this message. Take it into account now:\n${notes.join('\n')}` });
       }
-      usedTools = true;
-      const done = new Map<string, string>();
-      const runOne = async (c: Call): Promise<void> => {
-        try {
-          if (ctx.signal.aborted) throw new Error('Stopped');
-          const t = tools.find((x) => x.name === c.function.name);
-          if (!t) throw new Error(`There is no tool called ${c.function.name}`);
-          let raw: unknown;
-          try { raw = JSON.parse(c.function.arguments || '{}'); } catch { throw new Error('The arguments were not valid JSON'); }
-          const args = t.schema.safeParse(raw);
-          if (!args.success) throw new Error(z.prettifyError(args.error));
-          done.set(c.id, await t.run(args.data as never));
-        } catch (e) { done.set(c.id, `Error: ${(e as Error).message}`); }
-      };
-      // Reads that do not depend on each other go together; anything that writes goes in turn.
-      await pool(calls.filter((c) => READ_ONLY.has(c.function.name)), 4, runOne);
-      for (const c of calls.filter((c) => !READ_ONLY.has(c.function.name))) await runOne(c);
-      for (const c of calls) messages.push({ role: 'tool', tool_call_id: c.id, content: done.get(c.id) ?? 'Error: the tool did not run' });
-      if (ctx.signal.aborted) throw new Error('Stopped');
-      const notes = job.notes();
-      if (notes.length) messages.push({ role: 'user', content: `The user just sent this message. Take it into account now:\n${notes.join('\n')}` });
+      throw new Error(`No result after ${MAX_TURNS} turns`);
+    } finally {
+      mcp.close();
     }
-    throw new Error(`No result after ${MAX_TURNS} turns`);
   }
 }
 
@@ -145,12 +205,4 @@ export function parseJson(raw: string): unknown {
   return undefined;
 }
 
-/** Forget the oldest tool results once a conversation gets long, so it still fits the model. */
-function shorten(messages: Message[]): void {
-  let length = messages.reduce((n, m) => n + (m.content?.length ?? 0), 0);
-  for (const m of messages.slice(0, -6)) {
-    if (length <= MAX_TOKENS * 3) return;
-    if (m.role === 'tool' && m.content.length > 200) { length -= m.content.length; m.content = '(removed to save room: call the tool again if you need this)'; }
-  }
-}
 

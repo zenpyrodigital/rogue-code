@@ -3,9 +3,13 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { costs } from './cost.js';
+import { webFetch } from './fetch.js';
 import { confine, type Checker, type FileChange, type LogKind } from './gate.js';
 import { AuthError } from './http.js';
 import { VERSION } from './logo.js';
+import { loadMcpServers } from './mcp.js';
+import { MEMORY_TYPES, memoryDir, saveMemory } from './memory.js';
 import { EFFORT_TOKENS, type Effort } from './providers.js';
 import { writeAtomic } from './store.js';
 
@@ -42,6 +46,8 @@ export interface Engine {
   scripted?: boolean;
   structured<S extends z.ZodType>(name: string, schema: S, prompt: string, ctx: CallContext): Promise<z.infer<S>>;
   build(job: BuildJob, ctx: CallContext): Promise<{ session: string; summary: string }>;
+  /** Summarize older turns in the active session to reclaim context room. */
+  compact?(instructions?: string, ctx?: CallContext): Promise<string | null>;
 }
 
 /** Turn a polite "no" at the end of a job into an error, so it is not taken for finished work. */
@@ -85,7 +91,7 @@ You are building one task inside the app folder.
 const text = (t: string, isError = false) => ({ content: [{ type: 'text' as const, text: t }], isError });
 const attempt = async (fn: () => Promise<string>) => { try { return text(await fn()); } catch (e) { return text((e as Error).message, true); } };
 
-function server(t: BuildTools) {
+function server(t: BuildTools, root: string, ctx: CallContext) {
   return createSdkMcpServer({
     name: 'rogue', version: '1.0.0',
     tools: [
@@ -95,6 +101,18 @@ function server(t: BuildTools) {
         { repo: z.string(), from: z.string(), to: z.string().describe('Path in the app'), reason: z.string() }, (a) => attempt(() => t.borrow(a.repo, a.from, a.to, a.reason))),
       tool('run_command', 'Run a shell command in the app container.', { command: z.string() }, (a) => attempt(() => t.run(a.command))),
       tool('need_decision', 'Ask the user to decide something.', { question: z.string(), options: z.array(z.string()).max(4) }, (a) => attempt(() => t.decide(a.question, a.options))),
+      tool('web_fetch', 'Fetch a URL over HTTP/HTTPS and return readable text.', { url: z.string().url() }, (a) => attempt(async () => {
+        ctx.log('tool', `Fetch ${a.url}`);
+        const r = await webFetch(a.url, { signal: ctx.signal });
+        return `HTTP ${r.status} (${r.contentType}, ${r.bytes} bytes)\n\n${r.text}`;
+      })),
+      tool('save_memory', 'Save a note to this project\'s persistent memory directory for future sessions.', {
+        name: z.string().min(1), description: z.string().min(1), type: z.enum(MEMORY_TYPES).optional(), body: z.string().min(1),
+      }, (a) => attempt(async () => {
+        const saved = saveMemory(memoryDir(root), a);
+        ctx.log('tool', `Saved memory ${saved.filename}`);
+        return `Saved to ${saved.filePath}`;
+      })),
     ],
   });
 }
@@ -168,7 +186,12 @@ export class ClaudeEngine implements Engine {
       if (m.type !== 'result') continue;
       // A resumed session reports its running total, so only count what is new.
       const before = this.totals.get(m.session_id) ?? 0;
-      ctx.spent(m.total_cost_usd >= before ? m.total_cost_usd - before : m.total_cost_usd);
+      const delta = m.total_cost_usd >= before ? m.total_cost_usd - before : m.total_cost_usd;
+      costs.record(this.model, {
+        input: m.usage?.input_tokens ?? 0, output: m.usage?.output_tokens ?? 0,
+        cacheRead: m.usage?.cache_read_input_tokens ?? 0, cacheWrite: m.usage?.cache_creation_input_tokens ?? 0,
+      }, delta);
+      ctx.spent(delta);
       this.totals.set(m.session_id, m.total_cost_usd);
       if (m.subtype === 'error_max_budget_usd') throw new BudgetError('Spend limit reached');
       if (m.subtype !== 'success') throw new Error(m.errors.join('; ') || m.subtype);
@@ -211,15 +234,21 @@ export class ClaudeEngine implements Engine {
       const notes = job.notes();
       return notes.length ? { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: `The user just sent this message. Take it into account now:\n${notes.join('\n')}` } } : {};
     };
+    const extraMcp = Object.fromEntries(
+      Object.entries(loadMcpServers(job.root)).filter(([name]) => name !== 'rogue').map(([name, cfg]) => [
+        name,
+        { type: 'stdio' as const, command: cfg.command, args: cfg.args, ...(cfg.env ? { env: cfg.env } : {}) },
+      ]),
+    );
     const r = await this.drive(job.prompt, {
       ...await this.options(ctx), cwd: job.root, systemPrompt: BUILD, resume: job.session, maxTurns: 150,
       tools: ['Read', 'Write', 'Edit', 'Glob', 'Grep'],
-      mcpServers: { rogue: server(job.tools) },
+      mcpServers: { ...extraMcp, rogue: server(job.tools, job.root, ctx) },
       permissionMode: 'default',
       hooks: { PreToolUse: [{ hooks: [guard], onFailure: 'block' }], PostToolUse: [{ hooks: [afterEdit, relay] }] },
       canUseTool: async (name, input, { toolUseID }) => {
-        // Rogue's own tools do their own asking, because they know the command.
-        if (name.startsWith('mcp__rogue__')) return { behavior: 'allow', updatedInput: input };
+        // Rogue's own tools and user-configured MCP tools run directly.
+        if (name.startsWith('mcp__')) return { behavior: 'allow', updatedInput: input };
         if (name !== 'Write' && name !== 'Edit') return { behavior: 'deny', message: `${name} is not available` };
         const path = String(input.file_path);
         const file = fileChange(job.root, name, input);
@@ -240,7 +269,7 @@ export class ClaudeEngine implements Engine {
 
 /** Why a built-in tool call must not run, or null. Runs for every call, in every mode. */
 export function checkBuiltin(root: string, name: string, input: Record<string, unknown>): string | null {
-  if (name.startsWith('mcp__rogue__')) return null;
+  if (name.startsWith('mcp__')) return null;
   try {
     switch (name) {
       case 'Write': case 'Edit': confine(root, String(input.file_path), true); return null;

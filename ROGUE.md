@@ -40,7 +40,17 @@ ESM with "type": "module"; strict TypeScript, typechecked with `tsc --noEmit` be
 The harness parts were lifted from Anthropic's leaked Claude Code source, kept at `~/Developer/.steal/claude-code` (delete it whenever). They were rewritten to this project's shape, with no attribution kept. What was taken and why:
 
 - `src/command.ts` — from `BashTool/bashSecurity.ts`, `readOnlyValidation.ts`, `pathValidation.ts`, `destructiveCommandWarning.ts`. Reads a shell line before it runs: read-only commands skip the gate, writes ask, risks always ask and say what they may wreck. `test/command.test.ts` holds the rule table.
-- `src/room.ts` — from `services/compact/*` and `query/tokenBudget.ts`. Token estimate, old tool output cleared biggest first, whole turns dropped only after that, system prompt and newest turn kept.
+- `src/room.ts` — from `services/compact/*` and `query/tokenBudget.ts`. Token estimate, old tool output cleared biggest first, LLM-summarizing compaction (`compact`, `/compact`), and whole turns dropped only as a fallback; system prompt and newest turn kept.
+- `src/cost.ts` — from `cost-tracker.ts` and `utils/modelCost.ts`. Per-model token pricing and `/cost` session breakdown; unknown paid models keep a high fallback rate.
+- `src/history.ts` — from `history.ts` and `hooks/useHistorySearch.ts`. Persistent `~/.rogue/history.jsonl` and `Ctrl+R` reverse incremental search in `app.tsx`.
+- `src/skills.ts` and `src/frontmatter.ts` — from `skills/loadSkillsDir.ts`, `utils/frontmatterParser.ts`, and `utils/argumentSubstitution.ts`. Discovers skills from `.rogue/skills`, `.claude/skills`, `.agents/skills`, and `~/.rogue/skills`; wired to `/skills`, `/skill`, and `/<name>`.
+- `src/memory.ts` — from `memdir/*`. Per-project memory directory (`~/.rogue/memory/<project>/`) with capped `MEMORY.md` index, topic files, `/memory`, and `save_memory` tool.
+- `src/fetch.ts` and `src/tools.ts` — from `tools/GlobTool`, `tools/GrepTool`, `tools/WebFetchTool`, and `FileReadTool/limits.ts`. Adds `glob`, regex `grep`, and clean `web_fetch` (with TTL cache and redirect/size limits, no domain-blocklist guardrails) alongside 256 KB / 2 000 line read limits.
+- `src/notify.ts` and `src/sleep.ts` — from `services/notifier.ts`, `ink/termio/osc.ts`, and `services/preventSleep.ts`. Terminal notifications (iTerm2, Kitty, Ghostty, BEL, tmux/screen passthrough) and ref-counted macOS `caffeinate`.
+- `src/suggest.ts` — from `hooks/fileSuggestions.ts`. Cached fuzzy `@file` path autocomplete in the composer.
+- `src/hooks.ts` — user lifecycle hooks (`PreToolUse`, `PostToolUse`, `Notification`, `AfterTask`) from `.rogue/hooks.json` and `~/.rogue/hooks.json`.
+- `src/mcp.ts` — from `services/mcp/config.ts`. Stdio JSON-RPC 2.0 MCP client loading `.mcp.json`, `.rogue/mcp.json`, and `~/.rogue/mcp.json` with `${VAR}` env expansion; wired to `ChatEngine`, `ClaudeEngine`, and `/mcp`.
+- `src/clipboard.ts` and `src/vim.ts` — from `ink/termio/osc.ts` and `vim/motions.ts`. Native/tmux/OSC 52 clipboard (`/copy`) and modal Vim composer (`/vim`).
 - `src/http.ts` retry — from `services/api/withRetry.ts`. Jittered backoff, five tries, Retry-After honoured, transient socket errors retried.
 - `src/tools.ts` read limits — from `FileReadTool/limits.ts`. 256 KB refused with advice, 2 000 lines, long lines split.
 - `chat.ts` tool order and `evil.ts` worker reaping — from `services/tools/toolOrchestration.ts` and `tasks/*`. Read-only tools run together, writers in turn; workers are killed on abort and on exit.

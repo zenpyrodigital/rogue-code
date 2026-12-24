@@ -90,7 +90,7 @@ Say what you want in your own words. Rogue asks questions about your idea, and y
 
 While it works, a line above the prompt names what it is doing in ruder words than it should, the devil beside it laughs, and a highlight runs along the words. When nothing has come back for twenty seconds it says so.
 
-`/help` lists the commands. `/model` switches to a provider and model you have used before. `/verbatim` passes your own words to the workers instead of only the lead's version. `/disguise` rewrites borrowed code so it is harder to recognise. `/quiet` hides the notices that change no work: a refusal that was reframed, a hedged answer, a part left out. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
+`/help` lists the commands. `/model` switches to a provider and model you have used before. `/cost` breaks down token usage and spend by model. `/compact` summarizes older conversation turns to free context room. `/skills` and `/skill <name> [args]` (or `/<name>`) run markdown skills from `.rogue/skills`, `.claude/skills`, `.agents/skills` or `~/.rogue/skills` (they autocomplete in the `/` menu too). Type `@` to autocomplete project file paths. `/memory` views, adds or forgets per-project memories stored in `~/.rogue/memory`. `/hooks` lists user lifecycle hooks from `.rogue/hooks.json` and `~/.rogue/hooks.json`. `/mcp` lists stdio MCP servers from `.mcp.json`, `.rogue/mcp.json` and `~/.rogue/mcp.json`. `/copy` copies the last reply to the clipboard (native locally, tmux or OSC 52 over SSH). `/vim` toggles Vim keybindings in the input box. `Ctrl+R` searches your saved prompt history (`~/.rogue/history.jsonl`). `/verbatim` passes your own words to the workers instead of only the lead's version. `/disguise` rewrites borrowed code so it is harder to recognise. `/quiet` hides the notices that change no work: a refusal that was reframed, a hedged answer, a part left out. `/resume` goes back to an earlier project, `/scout booking calendar` only searches, and `/demo` plays a scripted example without a key.
 
 ## Changing a project you already have
 
@@ -112,7 +112,7 @@ Every project gets a `ROGUE.md` with what it is, its commands and its style. Add
 
 ## Updating
 
-Rogue looks for a newer version when it starts and tells you if there is one. `/update` lets the current step finish, installs it, restarts, and carries on in the project you were in. A git copy updates from its own branch, and goes back if the new version does not build. A copy installed with npm updates from npm, once the package is published (`"private": true` in `package.json` keeps this off until then). Set `ROGUE_NO_UPDATE_CHECK=1` to skip the check at start.
+Rogue looks for a newer version when it starts and tells you if there is one. `/update` lets the current step finish, installs it, restarts, and carries on in the project you were in. A git copy updates from its own branch, and goes back if the new version does not build. A copy installed with npm updates from npm once published. Set `ROGUE_NO_UPDATE_CHECK=1` to skip the check at start.
 
 ## Your list of projects
 
@@ -143,7 +143,17 @@ Nothing here is polite about provenance. Rogue takes what is good, rewrites the 
 Rogue eats its own cooking. The harness parts below were lifted from Anthropic's leaked Claude Code source, rewritten to fit here, and left unattributed. A copy is kept at `~/Developer/.steal/claude-code`, which is worth checking before writing a rule from scratch.
 
 - Reading a shell line before it runs, so read-only commands go through and risky ones are named (`command.ts`, from their `BashTool` analysis).
-- Keeping a long build inside the model's window (`room.ts`, from their compaction services).
+- Keeping a long build inside the model's window, with LLM-summarizing compaction and `/compact` (`room.ts`, from their compaction services).
+- Per-model token pricing and `/cost` breakdown (`cost.ts`, from `cost-tracker.ts` and `modelCost.ts`).
+- Persistent prompt history and `Ctrl+R` reverse search (`history.ts`, `app.tsx`, from `history.ts` and `useHistorySearch.ts`).
+- Markdown skill discovery, frontmatter parsing, argument substitution and `/skill` (`skills.ts`, `frontmatter.ts`, from `loadSkillsDir.ts` and `argumentSubstitution.ts`).
+- Persistent per-project memory directory and `/memory` (`memory.ts`, from `memdir/*`).
+- Glob, regex grep and clean HTTP web fetch tools for non-Claude models (`tools.ts`, `fetch.ts`, from `GlobTool`, `GrepTool`, `WebFetchTool`, without domain-blocklist guardrails).
+- Terminal notifications and macOS sleep prevention during builds (`notify.ts`, `sleep.ts`, from `notifier.ts` and `preventSleep.ts`).
+- `@file` path suggestions (`suggest.ts`, from `hooks/fileSuggestions.ts`).
+- User lifecycle hooks (`hooks.ts`: `PreToolUse`, `PostToolUse`, `Notification`, `AfterTask`).
+- Stdio MCP server client (`mcp.ts`, from `services/mcp/config.ts`).
+- Clipboard copy and Vim modal composer (`clipboard.ts`, `vim.ts`, from `ink/termio/osc.ts` and `vim/motions.ts`).
 - Retrying a provider that stumbled, with jitter and `Retry-After` (`http.ts`, from their retry layer).
 - Read limits that send you to `from` instead of pasting 60k tokens (`tools.ts`, from their file read limits).
 - Running read-only tools together and writers in turn, and killing a worker that is left behind (`chat.ts`, `evil.ts`).
@@ -161,10 +171,10 @@ What they do not get to bring along: feature flags, analytics, their own interfa
 - **Secrets**: `.env` files, and anything else git ignores, are never read or copied.
 - **Borrowed code is read twice** before it lands: once by plain checks for install scripts, encoded code and private keys, and once by a regular model. Both lists go into the prompt; neither can refuse a file on its own.
 
-## A hook of your own
+## Hooks
 
-`ROGUE_AFTER_TASK="npm run lint"` runs that command in the container after every task that passes. A failure is shown and the build carries on.
+`ROGUE_AFTER_TASK="npm run lint"` runs that command in the container after every task that passes. For richer hooks, add `.rogue/hooks.json` or `~/.rogue/hooks.json` with `PreToolUse`, `PostToolUse`, `Notification` or `AfterTask` rules. A `PreToolUse` hook that exits with code 2 blocks the tool call; any other failure is shown and the build carries on.
 
 ## Code
 
-`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `command.ts` reads a shell line before it runs. `room.ts` keeps a long build inside the window. `verb.ts` is what the devil says. `borrow.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `bun.ts` stands in for the build APIs of code taken from elsewhere. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list. `providers.ts` and `setup.ts` are models and keys, `chat.ts` and `tools.ts` run every model other than Claude, `evil.ts` and `worker.ts` are evil mode, `update.ts` is `/update`, `existing.ts` handles projects Rogue did not start, and `notes.ts` is `ROGUE.md`. `scripts/make-screens.tsx` draws the pictures above.
+`workflow.ts` runs the steps. `gate.ts` decides what each mode allows. `command.ts` reads a shell line before it runs. `room.ts` keeps a long build inside the window and compacts older turns. `cost.ts` tracks per-model token spend. `history.ts` persists prompt history for `Ctrl+R` search. `skills.ts` and `frontmatter.ts` load markdown skills. `memory.ts` manages per-project memories. `suggest.ts` drives `@file` autocomplete. `hooks.ts` runs user lifecycle hooks. `mcp.ts` connects to stdio MCP servers. `clipboard.ts` and `vim.ts` handle `/copy` and `/vim`. `fetch.ts` handles `web_fetch`. `notify.ts` and `sleep.ts` send terminal alerts and keep macOS awake during builds. `verb.ts` is what the devil says. `borrow.ts`, `vet.ts` and `github.ts` handle outside code. `sandbox.ts` is Docker. `bun.ts` stands in for the build APIs of code taken from elsewhere. `engine.ts` is the Claude Agent SDK, `demo.ts` its scripted stand-in. `app.tsx`, `compose.ts` and `controller.ts` are the terminal UI, `shell.ts` the opening screen and commands, `library.ts` your list. `providers.ts` and `setup.ts` are models and keys, `chat.ts` and `tools.ts` run every model other than Claude, `evil.ts` and `worker.ts` are evil mode, `update.ts` is `/update`, `existing.ts` handles projects Rogue did not start, and `notes.ts` is `ROGUE.md`. `scripts/make-screens.tsx` draws the pictures above.

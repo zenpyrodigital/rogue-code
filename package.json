@@ -32,6 +32,13 @@
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
   },
-  "license": "UNLICENSED",
-  "private": true
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zenpyrodigital/rogue-code.git"
+  },
+  "homepage": "https://github.com/zenpyrodigital/rogue-code#readme",
+  "bugs": {
+    "url": "https://github.com/zenpyrodigital/rogue-code/issues"
+  }
 }

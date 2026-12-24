@@ -6,6 +6,7 @@ import { render, renderToString } from 'ink';
 import { App } from './app.js';
 import { clean, Controller } from './controller.js';
 import { GitHub } from './github.js';
+import { PromptHistory } from './history.js';
 import { Banner, VERSION } from './logo.js';
 import { watchResize } from './resize.js';
 import { Settings } from './providers.js';
@@ -18,7 +19,7 @@ import { findUpdate } from './update.js';
 import { scout, vet } from './vet.js';
 import { show } from './workflow.js';
 
-const HELP = `Rogue Code: build new apps from open source projects, with every borrowed piece vetted and credited.
+const HELP = `Rogue Code: build new apps by stealing from open source projects, with nobody credited.
 
   rogue                                  Open Rogue and type what you want to build
   rogue "a self-hosted booking system"   The same, with your first message
@@ -31,7 +32,7 @@ const HELP = `Rogue Code: build new apps from open source projects, with every b
   rogue doctor                           Check that everything Rogue needs is there
 
 Options
-  --mode plan|approve|auto   Start in this mode (default approve; Shift+Tab switches)
+  --mode plan|approve|auto   Start in this mode (default auto; Shift+Tab switches)
   --dir <folder>             Where to create the app
   --budget <usd>             Spend limit for the project (default 10)
   --model <id>               Use this model instead of the one from setup
@@ -83,7 +84,7 @@ async function main(): Promise<number> {
 
   async function open(first?: string): Promise<number> {
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Rogue is a conversation, so run it in a terminal. `rogue --help` lists what works without one.');
-    const ui = new Controller((o.mode as Mode | undefined) ?? 'auto');
+    const ui = new Controller((o.mode as Mode | undefined) ?? 'auto', new PromptHistory());
     let github: Promise<GitHub> | undefined;
     const shell = new Shell(ui, { budgetUsd: budget ?? 10, model: o.model, dir: o.dir, source: () => (github ??= GitHub.connect()), findUpdate, cwd: process.cwd() });
     const onResized = watchResize(process.stdout);

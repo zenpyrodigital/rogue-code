@@ -2,10 +2,13 @@ import { Box, Static, Text, useApp, useInput, usePaste, useWindowSize } from 'in
 import type { OnResized } from './resize.js';
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { COMMANDS, draft, insert, matches, PAGE, pasted, press, type Draft } from './compose.js';
+import { searchHistory } from './history.js';
 import { Banner, Laughing } from './logo.js';
+import { applyAtSuggestion, findAtToken, suggestFiles } from './suggest.js';
 import type { Controller, LogLine, Prompt } from './controller.js';
 import type { LogKind } from './gate.js';
 import { STEPS, type Mode, type State } from './types.js';
+import { initialVim, vimKey, type VimState } from './vim.js';
 
 const MODE_COLOR: Record<Mode, string> = { plan: 'cyan', approve: 'yellow', auto: 'magenta' };
 const MODE_HINT: Record<Mode, string> = { plan: 'proposes only, no app code', approve: 'asks before each change', auto: 'stops for cost, failures' };
@@ -61,30 +64,90 @@ function Composer({ c, color }: { c: Controller; color: string }) {
   const [d, setDraft] = useState<Draft>(draft());
   const [at, setAt] = useState(0);
   const [back, setBack] = useState(0);
+  const [rev, setRev] = useState<{ query: string; skip: number; saved: Draft } | null>(null);
+  const [vim, setVim] = useState<VimState>(initialVim);
+  const vimRef = useRef(vim);
+  const setVimState = (s: VimState): void => { vimRef.current = s; setVim(s); };
   // Keys can arrive faster than redraws, so handlers read the newest draft from here.
   const now = useRef(d);
   const row = useRef(0);
   const go = (n: number): void => { row.current = n; setAt(n); };
   const set = (x: Draft): void => { if (p?.search && x.v !== now.current.v) go(0); now.current = x; setDraft(x); };
-  useEffect(() => { go(0); setBack(0); if (p?.initial) set(draft(p.initial)); }, [p?.id]);
+  useEffect(() => { go(0); setBack(0); setRev(null); setVimState(initialVim()); if (p?.initial) set(draft(p.initial)); }, [p?.id]);
+
+  const revHit = rev ? searchHistory(c.history, rev.query, rev.skip) : null;
 
   const here = c.state ? 'project' : 'home';
-  const typed = /^\/([a-z]*)$/.exec(d.v);
-  const found = typed && !p?.secret ? COMMANDS.filter((x) => (x.where === 'both' || x.where === here) && x.name.startsWith(typed[1]!)) : [];
+  const typed = /^\/([a-z0-9_-]*)$/i.exec(d.v);
+  const builtIn = COMMANDS.filter((x) => x.where === 'both' || x.where === here);
+  const allCmds = [
+    ...builtIn,
+    ...c.skillCommands.filter((s) => !builtIn.some((b) => b.name === s.name)),
+  ];
+  const found = typed && !p?.secret ? allCmds.filter((x) => x.name.toLowerCase().startsWith(typed[1]!.toLowerCase())) : [];
   const [cmd, setCmd] = useState(0);
   const chosen = found[Math.min(cmd, found.length - 1)];
-  const send = (v: string): void => { set(draft()); setBack(0); setCmd(0); c.submit(v); };
+
+  const atTok = !rev && !p?.secret && !found.length && c.projectRoot ? findAtToken(d) : null;
+  const fileHits = atTok && c.projectRoot ? suggestFiles(c.projectRoot, atTok.query) : [];
+  const [fileAt, setFileAt] = useState(0);
+  const chosenFile = fileHits[Math.min(fileAt, Math.max(0, fileHits.length - 1))];
+  const send = (v: string): void => { set(draft()); setBack(0); setCmd(0); setFileAt(0); c.submit(v); };
 
   useInput((ch, key) => {
     if (key.eventType === 'release') return;
+    const cur = now.current;
+    // Ctrl+R: reverse incremental search through saved prompt history.
+    if (key.ctrl && ch === 'r' && !p?.secret) {
+      if (!rev) setRev({ query: '', skip: 0, saved: cur });
+      else setRev({ ...rev, skip: rev.skip + 1 });
+      return;
+    }
+    if (rev) {
+      if (key.escape || (key.ctrl && ch === 'g')) { set(rev.saved); setRev(null); return; }
+      const hit = searchHistory(c.history, rev.query, rev.skip);
+      if (key.tab || key.rightArrow) { set(hit ? draft(hit.match) : rev.saved); setRev(null); return; }
+      if (key.return) { setRev(null); if (hit) return send(hit.match); set(rev.saved); return; }
+      if (key.backspace || key.delete) { setRev({ ...rev, query: rev.query.slice(0, -1), skip: 0 }); return; }
+      if (!key.ctrl && !key.meta && ch && !key.upArrow && !key.downArrow && !key.leftArrow) {
+        const cleanCh = pasted(ch.replace(/\r$/, ''));
+        setRev({ ...rev, query: rev.query + cleanCh, skip: 0 });
+      }
+      return;
+    }
     // Fast typing or dictation can deliver text and Enter together, as one piece.
     if (ch.length > 1 && !key.ctrl && !key.meta) {
       const whole = insert(now.current, pasted(ch.replace(/\r$/, '')));
       return ch.endsWith('\r') && whole.v.trim() ? send(whole.v) : set(whole);
     }
-    const cur = now.current;
+    if (c.vim() && !p?.secret && !p?.search) {
+      if (key.tab) {
+        if (!key.shift && chosen) { set(draft(`/${chosen.name} `)); return; }
+        if (!key.shift && atTok && chosenFile) { set(applyAtSuggestion(cur, atTok, chosenFile)); setFileAt(0); return; }
+        return;
+      }
+      const res = vimKey(cur, vimRef.current, ch, key);
+      setVimState(res.state);
+      if (res.action === 'escape') {
+        if (c.escape) return c.escape();
+        if (c.working || !p) c.interrupt?.();
+        return;
+      }
+      if (res.action === 'send') {
+        if (chosen) return chosen.arg && !chosen.arg.startsWith('[') ? set(draft(`/${chosen.name} `)) : send(`/${chosen.name}`);
+        if (atTok && chosenFile) { set(applyAtSuggestion(cur, atTok, chosenFile)); setFileAt(0); return; }
+        if (res.draft.v.trim()) return send(res.draft.v);
+        if (p?.choices.length) p.done({ value: p.choices[row.current]!.value });
+        return;
+      }
+      return set(res.draft);
+    }
     if (key.escape) { if (cur.v) { set(draft()); return; } if (c.escape) return c.escape(); if (c.working) return c.interrupt?.(); if (!p) c.interrupt?.(); return; }
-    if (key.tab) { if (!key.shift && chosen) set(draft(`/${chosen.name} `)); return; }
+    if (key.tab) {
+      if (!key.shift && chosen) { set(draft(`/${chosen.name} `)); return; }
+      if (!key.shift && atTok && chosenFile) { set(applyAtSuggestion(cur, atTok, chosenFile)); setFileAt(0); return; }
+      return;
+    }
     if (p?.search && !found.length) {
       const hits = matches(p.choices, cur.v);
       const [n, last] = [row.current, hits.length - 1];
@@ -96,6 +159,7 @@ function Composer({ c, color }: { c: Controller; color: string }) {
     if (key.upArrow || key.downArrow) {
       const step = key.upArrow ? -1 : 1;
       if (found.length) return setCmd((x) => (Math.min(x, found.length - 1) + step + found.length) % found.length);
+      if (fileHits.length) return setFileAt((x) => (Math.min(x, fileHits.length - 1) + step + fileHits.length) % fileHits.length);
       if (p?.choices.length && !cur.v) return go((row.current + step + p.choices.length) % p.choices.length);
       const n = Math.min(c.history.length, Math.max(0, back - step));
       if (p?.secret || n === back) return;
@@ -104,7 +168,8 @@ function Composer({ c, color }: { c: Controller; color: string }) {
     }
     const next = press(cur, ch, key);
     if (next !== 'send') return set(next);
-    if (chosen) return chosen.arg ? set(draft(`/${chosen.name} `)) : send(`/${chosen.name}`);
+    if (chosen) return chosen.arg && !chosen.arg.startsWith('[') ? set(draft(`/${chosen.name} `)) : send(`/${chosen.name}`);
+    if (atTok && chosenFile) { set(applyAtSuggestion(cur, atTok, chosenFile)); setFileAt(0); return; }
     if (cur.v.trim()) return send(cur.v);
     if (p?.choices.length) p.done({ value: p.choices[row.current]!.value });
   });
@@ -117,11 +182,18 @@ function Composer({ c, color }: { c: Controller; color: string }) {
     <>
       {p?.search ? <SearchBox p={p} at={at} typed={d.v} /> : p?.title ? <PromptBox p={p} at={at} dim={d.v !== ''} /> : null}
       <Box borderStyle="single" borderLeft={false} borderRight={false} borderColor={color} paddingX={1}>
+        {c.vim() ? <Text color={vim.mode === 'normal' ? 'yellow' : 'cyan'} bold>{vim.mode === 'normal' ? 'NOR ' : 'INS '}</Text> : null}
         <Text color={color}>› </Text>
         {shown ? <Text>{shown.slice(0, d.at)}<Text inverse>{under === undefined || under === '\n' ? ' ' : under}</Text>{under === '\n' ? '\n' : ''}{shown.slice(d.at + 1)}</Text>
           : <Text><Text inverse> </Text><Text dimColor>{hint}</Text></Text>}
       </Box>
-      {found.map((x) => <Text key={x.name} color={x === chosen ? 'green' : undefined}>  /{x.name}{x.arg ? ` ${x.arg}` : ''}<Text dimColor>  {x.help}</Text></Text>)}
+      {rev ? (
+        <Text dimColor>
+          (history search{revHit ? ` ${((rev.skip % revHit.total) + 1)}/${revHit.total}` : ' — no match'}) `{rev.query}`: {revHit ? <Text color="green">{revHit.match.replace(/\n/g, ' ↵ ').slice(0, 80)}</Text> : '—'} | Ctrl+R older, Tab edit, Enter send, Esc cancel
+        </Text>
+      ) : null}
+      {!rev ? found.map((x) => <Text key={x.name} color={x === chosen ? 'green' : undefined}>  /{x.name}{x.arg ? ` ${x.arg}` : ''}<Text dimColor>  {x.help}</Text></Text>) : null}
+      {!rev && !found.length && fileHits.length ? fileHits.map((f) => <Text key={f} color={f === chosenFile ? 'green' : undefined}>  @{f}</Text>) : null}
     </>
   );
 }
