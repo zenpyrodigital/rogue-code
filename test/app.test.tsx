@@ -85,3 +85,21 @@ test('time and tokens count on across steps, and start over after an answer', as
   c.busy(null); c.busy('Testing'); await sees(/Testing \(1m 05s · ↓ 2\.3k tokens\)/); const p = c.choose('OK?', [{ value: 'y', label: 'Yes' }]); c.submit('1'); await p; c.busy('Building'); await sees(/Building \(0s\)/);
   assert.deepEqual([clock(59_999), clock(3_725_000), short(999), short(1_250_000)], ['59s', '1h 02m', '999', '1.3m']); t.unmount();
 });
+
+test('slash command menu stays compact and scrolls instead of filling the terminal', async () => {
+  const c = new Controller('auto');
+  void c.message('What next?');
+  const t = render(<App c={c} onQuit={() => {}} color={false} />);
+  const screen = () => (t.lastFrame() ?? '').replace(/\x1b\[[0-9;]*m/g, '');
+  const sees = (re: RegExp) => until(() => re.test(screen()));
+  await sees(/What next/);
+
+  t.stdin.write('/');
+  await sees(/↑ ↓ scroll \(1\//);
+  const shownCommands = screen().split('\n').filter((l) => /^[❯ ] \/[a-z]/.test(l));
+  assert.ok(shownCommands.length <= 7, `expected at most 7 visible commands, got ${shownCommands.length}`);
+
+  t.stdin.write('\x1b[B'); // Down arrow
+  await sees(/↑ ↓ scroll \(2\//);
+  t.unmount();
+});

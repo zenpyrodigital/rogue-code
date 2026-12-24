@@ -59,7 +59,7 @@ function PromptBox({ p, at, dim }: { p: Prompt; at: number; dim: boolean }) {
 }
 
 /** The box at the bottom. It is always there, so what you are typing survives whatever happens above it. */
-function Composer({ c, color }: { c: Controller; color: string }) {
+function Composer({ c, color, rows = 24 }: { c: Controller; color: string; rows?: number }) {
   const p = c.prompts[0];
   const [d, setDraft] = useState<Draft>(draft());
   const [at, setAt] = useState(0);
@@ -72,7 +72,15 @@ function Composer({ c, color }: { c: Controller; color: string }) {
   const now = useRef(d);
   const row = useRef(0);
   const go = (n: number): void => { row.current = n; setAt(n); };
-  const set = (x: Draft): void => { if (p?.search && x.v !== now.current.v) go(0); now.current = x; setDraft(x); };
+  const set = (x: Draft): void => {
+    if (x.v !== now.current.v) {
+      if (p?.search) go(0);
+      setCmd(0);
+      setFileAt(0);
+    }
+    now.current = x;
+    setDraft(x);
+  };
   useEffect(() => { go(0); setBack(0); setRev(null); setVimState(initialVim()); if (p?.initial) set(draft(p.initial)); }, [p?.id]);
 
   const revHit = rev ? searchHistory(c.history, rev.query, rev.skip) : null;
@@ -86,10 +94,14 @@ function Composer({ c, color }: { c: Controller; color: string }) {
   ];
   const found = typed && !p?.secret ? allCmds.filter((x) => x.name.toLowerCase().startsWith(typed[1]!.toLowerCase())) : [];
   const [cmd, setCmd] = useState(0);
-  const chosen = found[Math.min(cmd, found.length - 1)];
+  const cmdIdx = found.length ? Math.min(cmd, found.length - 1) : 0;
+  const chosen = found[cmdIdx];
+  const maxMenu = Math.max(4, Math.min(7, Math.floor((rows - 10) / 2)));
+  const winStart = Math.max(0, Math.min(cmdIdx - Math.floor(maxMenu / 2), found.length - maxMenu));
+  const visibleFound = found.slice(winStart, winStart + maxMenu);
 
   const atTok = !rev && !p?.secret && !found.length && c.projectRoot ? findAtToken(d) : null;
-  const fileHits = atTok && c.projectRoot ? suggestFiles(c.projectRoot, atTok.query) : [];
+  const fileHits = atTok && c.projectRoot ? suggestFiles(c.projectRoot, atTok.query, Math.min(6, maxMenu)) : [];
   const [fileAt, setFileAt] = useState(0);
   const chosenFile = fileHits[Math.min(fileAt, Math.max(0, fileHits.length - 1))];
   const send = (v: string): void => { set(draft()); setBack(0); setCmd(0); setFileAt(0); c.submit(v); };
@@ -192,8 +204,19 @@ function Composer({ c, color }: { c: Controller; color: string }) {
           (history search{revHit ? ` ${((rev.skip % revHit.total) + 1)}/${revHit.total}` : ' — no match'}) `{rev.query}`: {revHit ? <Text color="green">{revHit.match.replace(/\n/g, ' ↵ ').slice(0, 80)}</Text> : '—'} | Ctrl+R older, Tab edit, Enter send, Esc cancel
         </Text>
       ) : null}
-      {!rev ? found.map((x) => <Text key={x.name} color={x === chosen ? 'green' : undefined}>  /{x.name}{x.arg ? ` ${x.arg}` : ''}<Text dimColor>  {x.help}</Text></Text>) : null}
-      {!rev && !found.length && fileHits.length ? fileHits.map((f) => <Text key={f} color={f === chosenFile ? 'green' : undefined}>  @{f}</Text>) : null}
+      {!rev && visibleFound.length ? (
+        <Box flexDirection="column">
+          {visibleFound.map((x) => (
+            <Text key={x.name} wrap="truncate-end" color={x === chosen ? 'green' : undefined}>
+              {x === chosen ? '❯' : ' '} /{x.name}{x.arg ? ` ${x.arg}` : ''}<Text dimColor>  {x.help}</Text>
+            </Text>
+          ))}
+          {found.length > visibleFound.length ? (
+            <Text dimColor>  ↑ ↓ scroll ({cmdIdx + 1}/{found.length}) · type to filter</Text>
+          ) : null}
+        </Box>
+      ) : null}
+      {!rev && !found.length && fileHits.length ? fileHits.map((f) => <Text key={f} wrap="truncate-end" color={f === chosenFile ? 'green' : undefined}>{f === chosenFile ? '❯' : ' '} @{f}</Text>) : null}
     </>
   );
 }
@@ -229,7 +252,7 @@ export function App({ c, onQuit, onResized, columns = 80, color = true }: { c: C
       <Static key={drawn} items={[BANNER, ...c.lines]}>{(l) => (l === BANNER ? <Banner key={l.id} columns={drawn ? size.columns : columns} color={color} /> : <Line key={l.id} l={l} />)}</Static>
       <Box flexDirection="column" marginTop={1}>
         {!p && c.working ? <Laughing key={c.working} label={c.working} color={color} work={c.work} /> : null}
-        <Composer c={c} color={MODE_COLOR[mode]} />
+        <Composer c={c} color={MODE_COLOR[mode]} rows={size.rows} />
         {c.state ? <Rail s={c.state} /> : null}
         <Text><Text color={MODE_COLOR[mode]} bold>{mode.toUpperCase()}</Text><Text dimColor> {MODE_HINT[mode]} | Shift+Tab to switch | / for commands{c.state ? ` | $${c.state.spentUsd.toFixed(2)} of $${c.state.budgetUsd.toFixed(2)}` : ''} | Ctrl+C to quit{c.brain ? ` | ${c.brain}` : ''}</Text></Text>
       </Box>
