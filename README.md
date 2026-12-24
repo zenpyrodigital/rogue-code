@@ -14,11 +14,19 @@ macOS and Linux:
 curl -fsSL https://raw.githubusercontent.com/zenpyrodigital/rogue-code/main/install.sh | sh
 ```
 
-Windows, in PowerShell:
+Windows, in PowerShell (not cmd, not ISE):
 
 ```powershell
 irm https://raw.githubusercontent.com/zenpyrodigital/rogue-code/main/install.ps1 | iex
 ```
+
+If PowerShell ever closes on you with a red line, the whole output is in `%TEMP%\rogue-install.log`. Saving it to a file instead? Unblock it first, or the execution policy refuses to run it:
+
+```powershell
+curl.exe -fsSL https://raw.githubusercontent.com/zenpyrodigital/rogue-code/main/install.ps1 -o install.ps1; Unblock-File .\install.ps1; .\install.ps1
+```
+
+Still refused: `powershell -ExecutionPolicy Bypass -File install.ps1`.
 
 Or by hand, anywhere:
 
@@ -34,7 +42,7 @@ rogue
 
 You need Git, [Node 22+](https://nodejs.org) and [Docker](https://www.docker.com/get-started/) (for the build step). `rogue doctor` checks that everything is there. Signing in with `gh` raises GitHub's search limits.
 
-On Windows, use PowerShell or Windows Terminal, and have Docker Desktop running with Linux containers, which needs WSL 2. Everything runs natively; only the Antigravity provider wants tmux, and that comes from WSL. Keep the app folder off a path with commas in it, and out of OneDrive if you can. `install.ps1` sets no execution policy for you: if PowerShell refuses a saved copy, run `powershell -ExecutionPolicy Bypass -File install.ps1`.
+On Windows, use PowerShell or Windows Terminal, and have Docker Desktop running with Linux containers, which needs WSL 2. Everything runs natively; only the Antigravity provider wants tmux, and that comes from WSL. Keep the app folder off a path with commas in it, and out of OneDrive if you can.
 
 To remove Rogue, run `npm unlink -g rogue-code` and delete `~/.rogue-code` (`%USERPROFILE%\.rogue-code` on Windows). Your settings and saved keys are in `~/.rogue`.
 
