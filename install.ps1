@@ -36,8 +36,13 @@ foreach ($pair in @(@($git, 'git', 'https://git-scm.com/download/win'), @($node,
   if (-not $pair[0]) { Fail "Rogue needs $($pair[1]). Install it from $($pair[2]), open a new window, and run this again."; break }
 }
 if ($script:ok) {
-  $major = [int](& $node -p 'process.versions.node.split(".")[0]')
-  if ($major -lt 22) { Fail "Node $major is too old. Install Node 22 or later from https://nodejs.org, then run this again." }
+  # `node -v` takes no argument at all, so nothing can be requoted on the way to the exe.
+  # Windows PowerShell drops embedded double quotes from a native command's argument, and
+  # `process.versions.node.split(".")[0]` arrives as split(.)[0], a syntax error, so the gate saw 0.
+  $version = (& $node -v) -replace '^v', ''
+  $major = 0
+  if ($version -match '^(\d+)\.') { $major = [int]$Matches[1] }
+  if ($major -lt 22) { Fail "Node is $(if ($version) { "v$version" } else { 'not answering' }), and Rogue needs 22 or later. Install it from https://nodejs.org, open a new window, and run this again." }
 }
 if ($script:ok) {
   if (-not (Find 'docker')) { Write-Host 'Docker is not here. Rogue needs it for the build step: https://www.docker.com/get-started/' -ForegroundColor Yellow }
